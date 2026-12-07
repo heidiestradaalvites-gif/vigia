@@ -1,58 +1,78 @@
-# Vigía · aviso de rancha de la papa a 3 km (Áncash)
+# Vigía · qué lugares de papa revisar primero
 
-Producto del equipo **Los Migajeros de Tokens** para la Hackathon IA PUCP 2026.
+**Equipo:** Los migajeros de tokens · Hackathon IA PUCP 2026 (DSC PUCP × IA-PUCP)
+**Integrantes:** Heidy, Angel, Marco y Roberto *(completar apellidos)*
+**Video pitch:** *(pegar link; máximo 3 minutos)*
+**Producto:** *(pegar link público cuando el modelo esté publicado)* · también corre en local, ver abajo
 
-Vigía es una app web para el **técnico de campo** de un programa de papa. Cada mañana le dice en qué lugares el tiempo favorece la rancha (tizón tardío) hoy y mañana, a qué hora conviene aplicar y le deja listo un mensaje para enviar al agricultor.
+Vigía es una app web para el **técnico de campo** que atiende varias zonas paperas de Áncash. Responde una pregunta: **¿qué lugares reviso primero y por qué?**
 
-**Estado: el modelo de Kaggle todavía no está conectado.** Mientras tanto, el paso de 27 km a 3 km es una interpolación del GFS y la app lo avisa en la cabecera ("Modo base"). Las bases exigen que ese paso lo haga el mismo modelo con el que el equipo compite.
+Toma el pronóstico global GFS (~27 km), lo pasa por el modelo del equipo para obtener mapas de 3 km de la Cordillera Blanca y, con ellos, ordena los lugares según qué tan favorable es el tiempo de hoy y mañana para la rancha (tizón tardío) de la papa. Muestra los números que lo explican, las horas con poco viento y sin lluvia, y un aviso listo para copiar.
 
-## Cómo correrla
+> **Estado al 7 de diciembre.** El notebook y la app están escritos y la ruta de inferencia de la app está probada con un modelo de prueba. **Falta correr el notebook con la data oficial** para obtener el `submission.csv` y los pesos. Hasta que `models/` tenga esos archivos, la app corre en modo «Base» (GFS interpolado, sin IA) y lo dice en la cabecera.
 
-En Windows, sin instalar nada (desde la carpeta que contiene `servir.ps1`):
+## Cómo ejecutarlo
+
+Necesita internet (Open-Meteo, mosaicos del mapa y el motor ONNX).
+
+**Con Python** (cualquier sistema), desde la raíz del repositorio:
+
+```bash
+python -m http.server 8765
+```
+
+**En Windows sin instalar nada:**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File servir.ps1
 ```
 
-Luego abrir http://localhost:8765. Con Python: `python -m http.server 8765` dentro de `app/`.
+Luego abre <http://localhost:8765/app/>. No hay nada que compilar ni claves de API.
 
-Necesita internet (Open-Meteo, MapLibre GL, el mapa base de OpenStreetMap y los mosaicos de relieve) y un navegador con WebGL.
+La cabecera dice con qué está trabajando: «Modelo a 3 km · … · pesos `xxxxxxxx`» cuando usa el modelo del equipo, o «Base» cuando no. El detalle de estados y pruebas está en [app/README.md](app/README.md).
 
-## Qué muestra
+## Cómo reproducir el modelo
 
-- **Lista de lugares** ordenada por riesgo (alto, medio, bajo), con las horas de humedad alta y la mejor hora para aplicar.
-- **Mapa** con cuatro capas: horas de humedad alta (rancha), temperatura, humedad y viento. Al tocar cualquier punto del mapa se calcula el aviso para ese punto.
-- **Vista 2D y 3D**: el botón 3D levanta el terreno y deja la capa de datos tendida sobre las montañas, para leer el pronóstico valle por valle. Al elegir un lugar en 3D, el mapa se acerca a su valle. Se gira con clic derecho y arrastre (o con dos dedos en el teléfono).
-- **Altitud** de cada lugar o punto elegido, como dato informativo.
-- **Detalle del lugar**: veredicto, resumen de hoy y mañana, pronóstico de 48 horas (humedad y temperatura, con tabla de datos), ventana de aplicación hora por hora y el mensaje para el agricultor (WhatsApp o copiar).
+1. En Kaggle, pestaña *Code* de la competencia → *New Notebook* → *File → Import Notebook* → sube [train/submission_notebook.ipynb](train/submission_notebook.ipynb).
+2. *Settings → Accelerator → GPU T4* y *Run All*. Solo usa la data oficial.
+3. De *Output* salen `submission.csv` (el envío) y la carpeta `models/` (`modelo.pt`, `vigia.onnx`, `vigia.json`, `paridad.json`). Copia esa carpeta a [models/](models/).
 
-## Archivos
+El notebook comprueba el contrato de la data, valida con las últimas dos semanas de junio, compara contra la climatología y el GFS interpolado, y verifica que el archivo exportado para la app da lo mismo que el CSV.
 
-| Archivo | Qué tiene |
-|---|---|
-| `index.html` | Estructura y estilos |
-| `config.js` | Zona, grilla, umbrales de la regla, lugares y enlaces. Todo lo ajustable está aquí |
-| `app.js` | Descarga del GFS, paso a 3 km, regla de rancha, ventana de aplicación, mapa y gráficos |
+## Cómo usa el producto al modelo
 
-## Dónde se conecta el modelo
+`GFS actual (Open-Meteo) → entrada 17×13 → models/vigia.onnx → 70×35 a 3 km → señal por lugar, mapa y aviso`
 
-En `app.js`, el objeto `MODELO`:
+- La entrada sigue el contrato del script oficial `app/gfs_forecast.py` (misma API, variante, grilla, unidades y horas en UTC).
+- `vigia.onnx` es **el mismo módulo que generó el `submission.csv`**, exportado por el notebook. La app comprueba su huella SHA-256 antes de usarlo y la muestra en pantalla.
+- El comparador «GFS base · ~27 km / Modelo · ~3 km» enseña las dos fuentes a la misma hora, con la misma variable y la misma escala.
 
-- `MODELO.afinar(h)` recibe la hora `h` y devuelve las grillas finas de `t` (°C), `rh` (%), `u` y `v` (m/s). Hoy interpola. Ahí va la inferencia del modelo, que usa las horas `h−2`, `h−1` y `h` del GFS. El modelo oficial entrega la temperatura en kelvin: hay que restar 273.15.
-- Al terminar, poner `MODELO.conectado = true` y cambiar `MODELO.nombre`. La cabecera deja de mostrar "Modo base".
+## Estructura
 
-## Qué es provisional
+```text
+├── README.md
+├── REPORTE_PRODUCTO.md
+├── GUION_VIDEO.md
+├── requirements.txt
+├── index.html                  ← lleva a app/ (para GitHub Pages)
+├── servir.ps1                  ← servidor local para Windows
+├── data/                       ← data de Kaggle (no se sube)
+├── train/
+│   ├── starter_notebook.ipynb      ← el de la plantilla, sin cambios
+│   └── submission_notebook.ipynb   ← el de la entrega
+├── models/                     ← pesos y archivo del producto
+└── app/                        ← el producto
+```
 
-1. **El modelo**: GFS interpolado en lugar del modelo entrenado.
-2. **Zona y grilla** (`zona`, `pasoGFS`, `pasoFino`): hay que igualarlas a las de la data oficial (GFS 17×13, WRF 70×35, `static.npz`).
-3. **Coordenadas de los lugares**: son aproximadas.
-4. **Regla de rancha**: tipo criterio Hutton (dos días seguidos con mínima ≥ 10 °C y 6 o más horas de humedad ≥ 90 %). Se calibró en Gran Bretaña y **no está validada en los Andes**. Con este umbral, las noches frías de altura dan casi siempre riesgo bajo; antes de usarla en campo hay que calibrarla con CIP o INIA.
-5. **Lluvia**: viene directo del GFS (27 km), no pasa por el modelo.
-6. **Servicios externos**: la API gratuita de Open-Meteo es solo para uso no comercial, y los mosaicos de OpenStreetMap no admiten mucho tráfico. Para vender el producto hay que contratar ambos.
-7. **Relieve del mapa**: viene de Terrain Tiles (datos abiertos alojados en AWS) y solo sirve para dibujar el terreno; no entra al modelo. En 3D la altura se exagera 1.6 veces (`relieveExageracion` en `config.js`) para que los valles se distingan. La altitud mostrada viene de la API de elevación de Open-Meteo.
+## Límites que conviene saber
 
-## Límites que la app respeta
+- La señal describe **el tiempo previsto**, no el estado de la parcela. No diagnostica rancha ni indica productos o dosis.
+- La regla (tipo Hutton) no está validada en Áncash; sus umbrales son parámetros en `app/config.js`.
+- Los valores son estimaciones por celda de ~3 km. La lluvia viene del GFS a ~27 km y no pasa por el modelo.
+- La API gratuita de Open-Meteo es para uso no comercial.
 
-- No nombra productos ni dosis: eso lo indica el técnico.
-- Es un aviso referencial, no una alerta oficial; enlaza a los avisos del SENAMHI.
-- No guarda datos personales.
+## Fuentes y créditos
+
+Data de la competencia: proyecto AIRE-ANDINO (PUCP). Pronóstico: GFS de NOAA vía Open-Meteo (CC BY 4.0). Mapa base: © OpenStreetMap. Relieve del mapa: Mapzen Terrain Tiles. Motor del mapa: MapLibre GL JS. Inferencia: ONNX Runtime Web.
+
+Carhuancho, C., Villanueva, E., Yarlequé, C., Principe, R. E., & Castromonte, M. (2025). *Generating high-resolution climate data in the Andes using artificial intelligence: A lightweight alternative to the WRF model.* Artificial Intelligence in Geosciences, 6, 100143.

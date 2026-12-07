@@ -1,0 +1,12 @@
+# Entrenamiento (train/submission_notebook.ipynb). Antes de entregar, fijar aquí las versiones
+# que imprime la primera celda del notebook en la corrida final.
+numpy>=1.24
+pandas>=2.0
+matplotlib>=3.7
+torch>=2.1
+jupyter>=1.0
+onnx>=1.15
+onnxruntime>=1.17
+
+# Solo para app/gfs_forecast.py y app/comprobar_modelo.py (la app web no necesita Python)
+requests>=2.31
