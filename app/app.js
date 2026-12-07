@@ -8,6 +8,8 @@
   const $ = (id) => document.getElementById(id);
   // Modo de prueba (?prueba=...): ver README. Vacío en el uso normal.
   const PRUEBA = new URLSearchParams(location.search).get("prueba") || "";
+  // Marcas de tiempo para medir la carga (VIGIA_PRUEBAS.tiempos()). Cada una se anota una sola vez.
+  const marca = (n) => { try { if (!performance.getEntriesByName("vigia-" + n).length) performance.mark("vigia-" + n); } catch (e) { /* sin API de rendimiento */ } };
   const DIAS = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
   const DIAS_L = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
   const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
@@ -61,7 +63,10 @@
   let fino = [];         // fino[h] = { t, rh, u, v, w } en la grilla fina (salida del modelo)
   let T = null;          // tiempo: { hoy, man, idx: {hoy, man}, rangoH, ahora }
   let lugares = [];
-  const E = { sel: null, capa: "hh", dia: "hoy", hora: 0, vista: "2d", fuente: "base", celdas: false };
+  // Estado de lo que se ve. «Día del mapa» (dia) y hora del día (hd, 0–23) valen para las cuatro capas:
+  // cambiar de capa nunca cambia el día. ficha = si el panel de detalle está abierto (la selección no depende de eso).
+  const E = { sel: null, ficha: false, capa: "hh", dia: "hoy", hd: 0, vista: "2d", fuente: "base", celdas: false };
+  const hSel = () => { const idx = T.idx[E.dia]; return idx[Math.min(E.hd, idx.length - 1)]; };   // índice de la hora del mapa
 
   // ---------- 1. Entrada: GFS de Open-Meteo ----------
   // Mismo contrato que app/gfs_forecast.py de la plantilla: /v1/forecast, models=gfs_global, grilla
@@ -169,13 +174,13 @@
   //   salida   y    float32 (n, 70, 35, 4): fila 0 = sur · RH %, T K, U, V m/s
   // Aquí se ejecuta con ONNX Runtime Web. «conectado» solo pasa a true si el archivo existe, su huella
   // coincide con la del notebook y la sesión abre. Nada de esto se activa cambiando un booleano.
-  const MODELO = { conectado: false, nombre: "sin conectar", version: "", meta: null, sesion: null, fallo: "", ms: null, huella: "", paridad: null };
+  const MODELO = { conectado: false, cargando: false, nombre: "sin conectar", version: "", meta: null, sesion: null, fallo: "", ms: null, huella: "", paridad: null, grilla: null };
   const cargarGuion = (url) => new Promise((ok, mal) => { const s = document.createElement("script"); s.src = url; s.onload = ok; s.onerror = () => mal(new Error("no se pudo cargar el motor ONNX")); document.head.appendChild(s); });
   const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const creciente = (v, n) => Array.isArray(v) && v.length === n && v.every((x, i) => Number.isFinite(x) && (!i || x > v[i - 1]));
   async function cargarModelo() {
     let meta = null, bytes = null;
-    if (PRUEBA === "modelo") {                    // modelo de PRUEBA armado en pruebas.js: interpola, no es el de Kaggle
+    if (PRUEBA === "modelo" || PRUEBA === "geo") {   // modelo de PRUEBA armado en pruebas.js: interpola, no es el de Kaggle
       const f = window.VIGIA_FIXTURES.modeloDePrueba({ latsG, lonsG, latsF, lonsF, pos });
       meta = f.meta; bytes = f.bytes;
     } else {
@@ -186,6 +191,7 @@
         meta = await r.json();
       } catch (e) { return; }
     }
+    MODELO.cargando = true;
     try {
       const E1 = meta.entradas || {}, misma = (a, b) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-6);
       if (!E1.x || !E1.hora || !meta.salida) throw new Error("vigia.json no nombra las entradas y la salida");
@@ -206,34 +212,49 @@
       if (!window.ort) await cargarGuion(C.modelo.motor + "ort.min.js");
       ort.env.wasm.wasmPaths = C.modelo.motor; ort.env.wasm.numThreads = 1;
       MODELO.sesion = await ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ["wasm"] });
-      latsF = meta.wrf_lats.slice(); lonsF = meta.wrf_lons.slice(); grillaExacta = !meta.prueba; fijarCobertura();
+      // Las coordenadas exactas no se aplican aquí (el modelo puede terminar de cargar con la app ya pintada):
+      // las adopta adoptarGrilla() justo antes de recalcular los campos.
+      MODELO.grilla = { lats: meta.wrf_lats.slice(), lons: meta.wrf_lons.slice(), exacta: !meta.prueba, usada: false };
       MODELO.meta = meta; MODELO.nombre = meta.nombre || "modelo del equipo"; MODELO.version = (meta.sha256 || MODELO.huella).slice(0, 8);
       MODELO.conectado = true;
       if (PRUEBA === "paridad") await probarParidad();
     } catch (e) { MODELO.conectado = false; MODELO.fallo = e.message; }
+    MODELO.cargando = false;
   }
-  // Arma el tensor de entrada para las horas completas y devuelve un campo por hora (NaN donde no hay salida).
-  // Ventana [t-2, t-1, t]: si falta una hora previa se repite la hora t, igual que en el notebook.
-  async function inferir() {
-    const nLat = latsG.length, nLon = lonsG.length, P = nLat * nLon * 4, F = latsF.length, K = lonsF.length;
-    const hs = D.utc.map((_, h) => h).filter((h) => D.completa[h]), n = hs.length, donde = new Map(D.utc.map((t, h) => [t, h]));
-    const sal = D.utc.map(() => { const m = latsF.map(() => new Array(K).fill(NaN)); return { t: m, rh: m, u: m, v: m }; });
-    if (!n) return sal;
+  function adoptarGrilla() {
+    const g = MODELO.grilla;
+    if (!MODELO.conectado || !g || g.usada) return;
+    latsF = g.lats; lonsF = g.lons; grillaExacta = g.exacta; g.usada = true; fijarCobertura();
+  }
+  // Tensor de entrada para las horas completas de d: (n, 3, 17, 13, 4), fila 0 = norte, RH %, T K, U, V m/s.
+  // Ventana [t-2, t-1, t] por fecha y hora: si falta una hora previa se repite la hora t, igual que en el notebook.
+  function tensorEntrada(d) {
+    const nLat = latsG.length, nLon = lonsG.length, P = nLat * nLon * 4;
+    const hs = d.utc.map((_, h) => h).filter((h) => d.completa[h]), n = hs.length, donde = new Map(d.utc.map((t, h) => [t, h]));
     const x = new Float32Array(n * 3 * P), hora = new BigInt64Array(n);
     hs.forEach((h, k) => {
-      hora[k] = BigInt(new Date(D.utc[h] * 1000).getUTCHours());
+      hora[k] = BigInt(new Date(d.utc[h] * 1000).getUTCHours());
       [2, 1, 0].forEach((atras, q) => {
-        const p = donde.get(D.utc[h] - atras * 3600), hk = p != null && D.completa[p] ? p : h;
+        const p = donde.get(d.utc[h] - atras * 3600), hk = p != null && d.completa[p] ? p : h;
         let o = (k * 3 + q) * P;
         for (let r = 0; r < nLat; r++) {
           const j = nLat - 1 - r;                  // el tensor va de norte a sur
-          for (let i = 0; i < nLon; i++) { x[o++] = D.g.rh[hk][j][i]; x[o++] = D.g.t[hk][j][i] + 273.15; x[o++] = D.g.u[hk][j][i]; x[o++] = D.g.v[hk][j][i]; }
+          for (let i = 0; i < nLon; i++) { x[o++] = d.g.rh[hk][j][i]; x[o++] = d.g.t[hk][j][i] + 273.15; x[o++] = d.g.u[hk][j][i]; x[o++] = d.g.v[hk][j][i]; }
         }
       });
     });
-    const m = MODELO.meta, t0 = performance.now();
-    const res = await MODELO.sesion.run({ [m.entradas.x]: new ort.Tensor("float32", x, [n, 3, nLat, nLon, 4]), [m.entradas.hora]: new ort.Tensor("int64", hora, [n]) });
-    MODELO.ms = Math.round(performance.now() - t0); MODELO.horas = n;
+    return { x, hora, hs, n, forma: [n, 3, nLat, nLon, 4] };
+  }
+  // Ejecuta el modelo y devuelve un campo por hora en la grilla fina (NaN donde no hay salida).
+  async function inferir(d, sesion, m) {
+    d = d || D; sesion = sesion || MODELO.sesion; m = m || MODELO.meta;
+    const propio = d === D && sesion === MODELO.sesion, F = latsF.length, K = lonsF.length;
+    const { x, hora, hs, n, forma } = tensorEntrada(d);
+    const sal = d.utc.map(() => { const v = latsF.map(() => new Array(K).fill(NaN)); return { t: v, rh: v, u: v, v }; });
+    if (!n) return sal;
+    const t0 = performance.now();
+    const res = await sesion.run({ [m.entradas.x]: new ort.Tensor("float32", x, forma), [m.entradas.hora]: new ort.Tensor("int64", hora, [n]) });
+    if (propio) { MODELO.ms = Math.round(performance.now() - t0); MODELO.horas = n; }
     const y = res[m.salida];
     if (!y || String(y.dims) !== String([n, F, K, 4])) throw new Error(`el modelo devolvió la forma ${y && y.dims}`);
     hs.forEach((h, k) => {
@@ -278,6 +299,7 @@
   }
   let base = [], modeloActivo = false, falloModelo = "";
   async function prepararCampos() {
+    adoptarGrilla();
     base = D.horas.map((_, h) => conViento(interpolar(h)));
     fino = base; modeloActivo = false; falloModelo = MODELO.fallo;
     if (!MODELO.conectado) return;
@@ -311,7 +333,7 @@
     const deDia = (f) => D.horas.map((x, h) => (x.slice(0, 10) === f ? h : -1)).filter((h) => h >= 0);
     const idx = { hoy: deDia(fechas[i]), man: deDia(fechas[i + 1]) };
     T = { hoy: fechas[i], man: fechas[i + 1], idx, rangoH: idx.hoy.concat(idx.man), ahora };
-    E.hora = ahora;
+    E.dia = "hoy"; E.hd = Math.max(idx.hoy.indexOf(ahora), 0);
   }
 
   // ---------- 4. Reglas: rancha y ventana de aplicación ----------
@@ -441,7 +463,7 @@
     const sin = cuenta.nd + cuenta.fuera, R = C.rancha;
     $("resumen").innerHTML =
       (cuenta.alto + cuenta.medio === 0 && cuenta.bajo > 0
-        ? `<b>Hoy ningún lugar muestra tiempo favorable para la rancha.</b> La lista va ordenada por horas de humedad alta, por si quieres empezar por ahí.`
+        ? `<b>Ni hoy ni mañana hay lugares con tiempo favorable para la rancha.</b> La lista va ordenada por horas de humedad alta, por si quieres empezar por ahí.`
         : `Primero los lugares con señal más alta; a igual señal, los de más horas de humedad alta.`) +
       (sin ? ` <b>${sin} ${sin === 1 ? "lugar no tiene" : "lugares no tienen"} aviso</b> por falta de datos o por estar fuera de la zona.` : "") +
       ` <span>Regla: ${R.horasMinimas} h o más de humedad ≥ ${R.humedadUmbral} % y mínima ≥ ${R.temperaturaMinima} °C.</span>`;
@@ -490,45 +512,65 @@
   // capaActual = { g, lats, lons, celdas, d, rampa }: la matriz que se dibuja y los centros de su grilla.
   // celdas = true pinta cada celda con su valor, sin suavizar (la grilla real); false interpola para leer mejor.
   // En los dos casos solo se pinta dentro de la cobertura WRF: fuera queda transparente.
+  // Cada capa pedida al mapa queda registrada con un número de versión que va en la URL del mosaico
+  // (vigia://versión/z/x/y). El mosaico se pinta con la capa de SU versión, nunca con «la última»: así un
+  // mosaico pedido para las 14:00 no sale pintado con las 15:00 si el usuario arrastra rápido la hora.
+  // Una versión que ya no está registrada (muy vieja) devuelve un mosaico vacío.
   let capaActual = null, version = 0;
+  const versiones = new Map();
+  // Valor de la capa en un punto: es la misma cuenta que hace el mosaico para cada píxel (ver rasterDatos).
   function valorEn(c, lat, lon) {
-    if (!dentro(lat, lon)) return NaN;
+    if (!c || !dentro(lat, lon)) return NaN;
     return c.celdas ? c.g[celda(c.lats, lat)][celda(c.lons, lon)] : bilineal(c.g, c.lats, c.lons, lat, lon);
   }
-  function mosaicoDatos(z, x, y) {
-    const cv = document.createElement("canvas"); cv.width = cv.height = LADO;
-    const ctx = cv.getContext("2d");
-    if (capaActual) {
-      const c = capaActual, img = ctx.createImageData(LADO, LADO), n = 2 ** z, { d, rampa, g } = c, lut = LUT[rampa], ancho = (d[1] - d[0]) || 1;
-      const nj = c.lats.length, ni = c.lons.length, col = new Float64Array(LADO);
-      // La posición de cada columna y fila del mosaico en la grilla se calcula una vez, no por píxel
-      for (let px = 0; px < LADO; px++) { const lon = (x + (px + 0.5) / LADO) / n * 360 - 180; col[px] = lon < Z.lonMin || lon > Z.lonMax ? -1 : pos(c.lons, lon); }
-      for (let py = 0; py < LADO; py++) {
-        const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + (py + 0.5) / LADO) / n))) * 180 / Math.PI;
-        if (lat < Z.latMin || lat > Z.latMax) continue;
-        const fy0 = pos(c.lats, lat), j = Math.min(Math.floor(fy0), nj - 2), fy = fy0 - j, jr = Math.round(fy0);
-        for (let px = 0; px < LADO; px++) {
-          const fx0 = col[px];
-          if (fx0 < 0) continue;
-          let val;
-          if (c.celdas) val = g[jr][Math.round(fx0)];
-          else { const i = Math.min(Math.floor(fx0), ni - 2), fx = fx0 - i; val = g[j][i] * (1 - fx) * (1 - fy) + g[j][i + 1] * fx * (1 - fy) + g[j + 1][i] * (1 - fx) * fy + g[j + 1][i + 1] * fx * fy; }
-          if (!Number.isFinite(val)) continue;                 // sin dato: transparente, no un color
-          const f = Math.min(Math.max((val - d[0]) / ancho, 0), 1), rgb = lut[Math.round(f * 255)], o = (py * LADO + px) * 4;
-          img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2];
-          img.data[o + 3] = Math.round(70 + 150 * f);     // lo cercano a cero se desvanece
-        }
+  // Valores de un mosaico de LADO×LADO píxeles (NaN = transparente), en el centro de cada píxel
+  const latPixel = (z, y, py) => Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + (py + 0.5) / LADO) / 2 ** z))) * 180 / Math.PI;
+  const lonPixel = (z, x, px) => (x + (px + 0.5) / LADO) / 2 ** z * 360 - 180;
+  function rasterDatos(c, z, x, y) {
+    const out = new Float64Array(LADO * LADO).fill(NaN), { g } = c, nj = c.lats.length, ni = c.lons.length, col = new Float64Array(LADO);
+    // La posición de cada columna y fila del mosaico en la grilla se calcula una vez, no por píxel
+    for (let px = 0; px < LADO; px++) { const lon = lonPixel(z, x, px); col[px] = lon < Z.lonMin || lon > Z.lonMax ? -1 : pos(c.lons, lon); }
+    for (let py = 0; py < LADO; py++) {
+      const lat = latPixel(z, y, py);
+      if (lat < Z.latMin || lat > Z.latMax) continue;
+      const fy0 = pos(c.lats, lat), j = Math.min(Math.floor(fy0), nj - 2), fy = fy0 - j, jr = Math.round(fy0);
+      for (let px = 0; px < LADO; px++) {
+        const fx0 = col[px];
+        if (fx0 < 0) continue;
+        if (c.celdas) { out[py * LADO + px] = g[jr][Math.round(fx0)]; continue; }
+        const i = Math.min(Math.floor(fx0), ni - 2), fx = fx0 - i;
+        out[py * LADO + px] = g[j][i] * (1 - fx) * (1 - fy) + g[j][i + 1] * fx * (1 - fy) + g[j + 1][i] * (1 - fx) * fy + g[j + 1][i + 1] * fx * fy;
       }
-      ctx.putImageData(img, 0, 0);
     }
-    return new Promise((ok) => cv.toBlob(ok, "image/png")).then((b) => b.arrayBuffer());
+    return out;
   }
+  const aPng = (cv) => new Promise((ok) => cv.toBlob(ok, "image/png")).then((b) => b.arrayBuffer());
+  let vacio = null;
+  const mosaicoVacio = () => (vacio = vacio || (() => { const cv = document.createElement("canvas"); cv.width = cv.height = LADO; return aPng(cv); })());
+  function mosaicoDatos(c, z, x, y) {
+    if (!c) return mosaicoVacio();
+    const cv = document.createElement("canvas"); cv.width = cv.height = LADO;
+    const ctx = cv.getContext("2d"), img = ctx.createImageData(LADO, LADO), { d } = c, lut = LUT[c.rampa], ancho = (d[1] - d[0]) || 1, val = rasterDatos(c, z, x, y);
+    for (let k = 0; k < val.length; k++) {
+      if (!Number.isFinite(val[k])) continue;                // sin dato o fuera de cobertura: transparente, no un color
+      const f = Math.min(Math.max((val[k] - d[0]) / ancho, 0), 1), rgb = lut[Math.round(f * 255)], o = k * 4;
+      img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2];
+      img.data[o + 3] = Math.round(70 + 150 * f);            // lo cercano al mínimo de la escala se desvanece
+    }
+    ctx.putImageData(img, 0, 0);
+    return aPng(cv);
+  }
+  const SUAVE = !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);   // respeta «reducir movimiento»
+  const dur = (ms) => (SUAVE ? ms : 0);
   // En pantallas angostas el panel de capas tapa la parte alta del mapa: se deja ese espacio libre
   const margen = () => (window.innerWidth < 760 ? { top: 200, bottom: 160, left: 20, right: 20 } : { top: window.innerWidth < 1240 ? 190 : 28, bottom: 28, left: 28, right: 28 });
   let mapa = null, mapaListo = new Promise(() => {}), puntoLibre = null;
   try {
     if (PRUEBA === "sin-webgl") throw new Error("prueba: navegador sin WebGL");
-    maplibregl.addProtocol("vigia", (p) => { const [z, x, y] = p.url.split("/").slice(-3).map(Number); return mosaicoDatos(z, x, y).then((data) => ({ data })); });
+    maplibregl.addProtocol("vigia", (p) => {
+      const [v, z, x, y] = p.url.split("/").slice(-4).map(Number);
+      return mosaicoDatos(versiones.get(v), z, x, y).then((data) => ({ data }));
+    });
     const dem = { type: "raster-dem", tiles: [C.relieve], tileSize: 256, encoding: "terrarium", maxzoom: 12 };
     mapa = new maplibregl.Map({
       container: "mapa", attributionControl: false, maxPitch: 75, minZoom: 6, maxZoom: 13,
@@ -553,7 +595,10 @@
     });
     mapa.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
     mapa.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
-    mapaListo = new Promise((ok) => mapa.on("load", ok));
+    // La capa de datos solo necesita que el estilo esté armado, no que terminen de bajar los mosaicos de
+    // OpenStreetMap y del relieve (el evento «load» espera a todos y, con red lenta, tarda o no llega).
+    mapaListo = new Promise((ok) => { const ver = () => { if (mapa.getSource("datos")) ok(); else mapa.once("styledata", ver); }; ver(); });
+    mapa.on("load", () => marca("mapa"));        // primer dibujo completo del mapa base
     mapa.on("zoom", () => $("mapa").classList.toggle("con-nombres", mapa.getZoom() >= 9.3));   // de cerca, los nombres quedan fijos
     mapa.on("load", () => { try { mapa.setSky({ "sky-color": "#dfe7ef", "horizon-color": "#f3f1ec", "fog-color": "#f3f1ec", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.3 }); } catch (e) { /* versiones sin cielo */ } });
   } catch (err) {
@@ -574,9 +619,9 @@
       if (v === "3d") {
         mapa.setTerrain({ source: "relieve", exaggeration: C.relieveExageracion });
         const s = E.sel;
-        mapa.easeTo(Object.assign({ pitch: 58, bearing: -22, duration: 1100 }, s ? { center: [s.lon, s.lat], zoom: Math.max(mapa.getZoom(), 9.6) } : { zoom: mapa.getZoom() + 0.45 }));
+        mapa.easeTo(Object.assign({ pitch: 58, bearing: -22, duration: dur(1100) }, s ? { center: [s.lon, s.lat], zoom: Math.max(mapa.getZoom(), 9.6) } : { zoom: mapa.getZoom() + 0.45 }));
       } else {
-        mapa.easeTo({ pitch: 0, bearing: 0, duration: 800 });
+        mapa.easeTo({ pitch: 0, bearing: 0, duration: dur(800) });
         mapa.once("moveend", () => { if (E.vista === "2d") mapa.setTerrain(null); });
       }
     });
@@ -585,15 +630,17 @@
   $("pista").textContent = window.matchMedia("(pointer: coarse)").matches ? "Gira e inclina con dos dedos." : "Gira con clic derecho y arrastre.";
 
   // Tres juegos de campos con la misma escala y leyenda, para comparar en el mismo punto y hora:
-  //   grueso = GFS tal como llega (celdas de la grilla gruesa) · base = ese GFS interpolado · fino = salida del modelo
+  //   grueso = GFS tal como llega (celdas de ~27 km) · base = ese GFS interpolado a 3 km · fino = salida del modelo
   let grueso = [], marcas = [];
-  const hhDe = (campos, d) => campos[0].rh.map((f, j) => f.map((_, i) => T.idx[d].reduce((n, h) => {
+  // Horas con humedad alta del día d, celda por celda. Si al día le falta alguna hora, la celda queda
+  // sin dato (NaN, transparente en el mapa): nunca se pinta «0 horas» por falta de datos.
+  const hhDe = (campos, d) => { const idx = T.idx[d]; return campos[0].rh.map((f, j) => f.map((_, i) => idx.length !== 24 ? NaN : idx.reduce((n, h) => {
     const x = campos[h].rh[j][i]; return Number.isFinite(n) && Number.isFinite(x) ? n + (x >= C.rancha.humedadUmbral ? 1 : 0) : NaN;
-  }, 0)));
+  }, 0))); };
   function prepararMapa() {
     grueso = D.horas.map((_, h) => conViento({ t: D.g.t[h], rh: D.g.rh[h], u: D.g.u[h], v: D.g.v[h] }));
-    // Escala común: el rango se toma de base y modelo juntos, así el color significa lo mismo en ambos
-    const todo = (k) => { let a = Infinity, b = -Infinity; [base, fino].forEach((cs) => T.rangoH.forEach((h) => cs[h][k].forEach((f) => f.forEach((x) => { if (x < a) a = x; if (x > b) b = x; })))); return [a, b]; };
+    // Escala común a las tres fuentes: el mismo color significa el mismo valor al alternar GFS y modelo
+    const todo = (k) => { let a = Infinity, b = -Infinity; [grueso, base, fino].forEach((cs) => T.rangoH.forEach((h) => cs[h][k].forEach((f) => f.forEach((x) => { if (x < a) a = x; if (x > b) b = x; })))); return [a, b]; };
     const t = todo("t"), w = todo("w");
     dominios.t = Number.isFinite(t[0]) ? [Math.floor(t[0]), Math.ceil(t[1])] : [0, 30];
     dominios.w = [0, Math.max(10, Math.ceil((Number.isFinite(w[1]) ? w[1] : 10) / 5) * 5)];
@@ -602,7 +649,7 @@
     marcas.forEach((m) => m.remove()); marcas = [];
     if (mapa) lugares.forEach((l) => {
       const b = document.createElement("button");
-      b.className = "pin " + l.riesgo; b.type = "button";
+      b.className = "pin " + l.riesgo + (E.sel && !E.sel.libre && E.sel.nombre === l.nombre ? " sel" : ""); b.type = "button";
       b.setAttribute("aria-label", `${l.nombre}: ${NIVEL[l.riesgo].toLowerCase()}`);
       b.innerHTML = `<span><b>${l.nombre}</b><i> · ${NIVEL[l.riesgo].toLowerCase()}</i></span>`;
       b.addEventListener("click", (e) => { e.stopPropagation(); elegir(l, false); });
@@ -613,8 +660,9 @@
     // Comparador: misma cámara, misma hora, misma variable y misma leyenda; solo cambia la fuente
     E.fuente = modeloActivo ? "modelo" : "base";
     $("fuentes").innerHTML = `<button data-fuente="base" aria-pressed="${E.fuente === "base"}">GFS base · ~27 km</button>
-      <button data-fuente="modelo" aria-pressed="${E.fuente === "modelo"}" ${modeloActivo ? "" : 'disabled title="El modelo de 3 km todavía no está publicado en models/"'}>Modelo · ~3 km</button>`;
-    $("nota-fuente").textContent = modeloActivo ? `Misma hora y escala · pesos ${MODELO.version}` : (falloModelo ? `El modelo falló (${falloModelo}); se muestra la base.` : "El modelo de 3 km aún no está publicado.");
+      <button data-fuente="modelo" aria-pressed="${E.fuente === "modelo"}" ${modeloActivo ? "" : `disabled title="${MODELO.cargando ? "El modelo se está cargando" : "El modelo de 3 km todavía no está publicado en models/"}"`}>Modelo · ~3 km</button>`;
+    $("nota-fuente").textContent = modeloActivo ? `Misma hora y escala · pesos ${MODELO.version}` : MODELO.cargando ? "Cargando el modelo de 3 km…" :
+      (falloModelo ? `El modelo falló (${falloModelo}); se muestra la base.` : "El modelo de 3 km aún no está publicado.");
     if (mapa) mapaListo.then(() => mapa.getSource("zona").setData(marco()));      // marco de la cobertura WRF (exacto si llegó con el modelo)
   }
   $("fuentes").addEventListener("click", (e) => {
@@ -624,23 +672,33 @@
     pintarCapa();
   });
   $("ver-celdas").addEventListener("change", (e) => { E.celdas = e.target.checked; pintarCapa(); });
+  // Cambiar de capa NO cambia el día ni la hora del mapa
   $("capas").addEventListener("click", (e) => {
-    const b = e.target.closest("button"); if (!b) return;
+    const b = e.target.closest("button"); if (!b || !T) return;
     E.capa = b.dataset.capa;
     [...$("capas").children].forEach((x) => x.setAttribute("aria-pressed", x === b));
     pintarSubControl(); pintarCapa();
   });
+  // «Día del mapa» vale para las cuatro capas; la hora (0–23, hora de Lima) se elige dentro de ese día.
+  // Ninguno de los dos cambia el resumen de la izquierda, que siempre cuenta hoy y mañana.
   function pintarSubControl() {
-    const s = $("sub-control");
-    if (E.capa === "hh") {
-      s.innerHTML = `<div class="segmento" role="group" aria-label="Día">
+    if (!T) return;
+    const idx = T.idx[E.dia], R = C.rancha;
+    $("sub-control").innerHTML = `<div class="linea"><span>Día del mapa</span></div>
+      <div class="segmento" role="group" aria-label="Día del mapa">
         <button data-dia="hoy" aria-pressed="${E.dia === "hoy"}">Hoy · ${diaCorto(T.hoy)}</button>
-        <button data-dia="man" aria-pressed="${E.dia === "man"}">Mañana · ${diaCorto(T.man)}</button></div>`;
-    } else {
-      s.innerHTML = `<div class="linea"><span>Hora</span><b id="txt-hora"></b></div>
-        <input type="range" id="rango-hora" min="${T.rangoH[0]}" max="${T.rangoH[T.rangoH.length - 1]}" value="${E.hora}" aria-label="Hora del pronóstico">`;
-      $("txt-hora").textContent = `${diaCorto(D.horas[E.hora])}, ${hh(E.hora)}`;
-    }
+        <button data-dia="man" aria-pressed="${E.dia === "man"}">Mañana · ${diaCorto(T.man)}</button></div>` +
+      (E.capa === "hh"
+        ? `<p class="nota-capa">Cuenta, celda por celda, las horas con humedad ≥ ${R.humedadUmbral} % de ese día. No es la regla completa: la señal también mira la mínima y los dos días.</p>`
+        : `<div class="linea hora"><span>Hora</span><b id="txt-hora"></b></div>
+          <input type="range" id="rango-hora" min="0" max="${idx.length - 1}" step="1" value="${Math.min(E.hd, idx.length - 1)}" aria-label="Hora del mapa, hora de Lima">`);
+    ponerHora();
+  }
+  function ponerHora() {
+    const t = $("txt-hora"); if (!t) return;
+    const h = hSel();
+    t.textContent = `${hh(h)} · hora de Lima`;
+    $("rango-hora").setAttribute("aria-valuetext", `${diaCorto(D.horas[h])}, ${hh(h)}`);
   }
   $("sub-control").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-dia]"); if (!b) return;
@@ -648,27 +706,49 @@
   });
   $("sub-control").addEventListener("input", (e) => {
     if (e.target.id !== "rango-hora") return;
-    E.hora = +e.target.value; $("txt-hora").textContent = `${diaCorto(D.horas[E.hora])}, ${hh(E.hora)}`; pintarCapa();
+    E.hd = +e.target.value; ponerHora(); pintarCapa();
   });
+  // Cómo se llama lo que muestra el mapa, para la leyenda y la lectura del punto
+  const nombreFuente = (c) => ({ fino: "Modelo Vigía", base: "GFS interpolado", grueso: "GFS" }[c.fuente]);
+  const modoLectura = (c) => (c.celdas ? (c.fuente === "grueso" ? "celda de ~27 km" : "celda de ~3 km") : "lectura suavizada");
+  const fmtCapa = (c, v) => (!Number.isFinite(v) ? "s/d" : c.capa === "t" ? `${f1(v)} °C` : c.capa === "rh" ? `${f0(v)} %` : c.capa === "w" ? `${f0(v)} km/h` : `${f0(v)} h`);
   function pintarCapa() {
-    const c = CAPAS.find((x) => x.id === E.capa), d = dominios[c.id];
-    // Qué matriz se dibuja: modelo (grilla fina) o base; la base con "ver celdas" usa el GFS tal como llega
+    if (!T) return;
+    const c = CAPAS.find((x) => x.id === E.capa), d = dominios[c.id], h = hSel();
+    // Qué matriz se dibuja: modelo (grilla fina) o base; la base con «Ver celdas» usa el GFS tal como llega
     const cual = E.fuente === "modelo" ? "fino" : E.celdas ? "grueso" : "base";
     const campos = { fino, base, grueso }[cual], enGrueso = cual === "grueso";
-    capaActual = {
-      g: c.id === "hh" ? horasHumedas[E.dia][cual] : campos[E.hora][c.id], d, rampa: c.rampa, celdas: !!E.celdas,
-      lats: enGrueso ? latsG : latsF, lons: enGrueso ? lonsG : lonsF, fuente: cual, hora: c.id === "hh" ? null : E.hora
-    };
     const v = ++version;
-    clearTimeout(pintarCapa.reloj);          // al arrastrar la hora, se dibuja una vez y no en cada paso
-    pintarCapa.reloj = setTimeout(() => mapaListo.then(() => { if (v === version) mapa.getSource("datos").setTiles([`vigia://${v}/{z}/{x}/{y}`]); }), 60);
-    $("ley-titulo").textContent = c.id === "hh" ? `Horas con humedad ≥ ${C.rancha.humedadUmbral} % · ${E.dia === "hoy" ? "hoy" : "mañana"}` : c.titulo;
-    $("ley-fuente").textContent = (E.fuente === "modelo" ? "Modelo · celdas de ~3 km" : E.celdas ? "GFS base · celdas de ~27 km" : "GFS base · interpolado a la grilla de 3 km") + (E.celdas ? "" : " · suavizado entre celdas para leer");
-    if (E.sel && $("comparar-punto")) $("comparar-punto").innerHTML = compararPunto(E.sel);
+    capaActual = {
+      version: v, capa: c.id, dia: E.dia, hora: c.id === "hh" ? null : h, fuente: cual, celdas: !!E.celdas,
+      g: c.id === "hh" ? horasHumedas[E.dia][cual] : campos[h][c.id], d, rampa: c.rampa,
+      lats: enGrueso ? latsG : latsF, lons: enGrueso ? lonsG : lonsF
+    };
+    versiones.set(v, capaActual); versiones.delete(v - 8);          // se guardan solo las últimas versiones
+    if (mapa) {
+      $("leyenda").classList.add("cargando");
+      clearTimeout(pintarCapa.reloj);          // al arrastrar la hora, se pide al mapa una vez y no en cada paso
+      pintarCapa.reloj = setTimeout(() => mapaListo.then(() => {
+        if (v !== version) return;
+        mapa.getSource("datos").setTiles([`vigia://${v}/{z}/{x}/{y}`]);
+        // «Actualizando la capa…» se quita cuando están todos los mosaicos de ESTA versión (no espera al mapa base)
+        const listo = (e) => {
+          if (v !== version) { mapa.off("sourcedata", listo); return; }
+          if (e.sourceId === "datos" && e.tile && mapa.isSourceLoaded("datos")) { mapa.off("sourcedata", listo); $("leyenda").classList.remove("cargando"); marca("capa"); }
+        };
+        mapa.on("sourcedata", listo);
+      }), 60);
+    }
+    $("ley-titulo").textContent = c.id === "hh" ? `Horas con humedad ≥ ${C.rancha.humedadUmbral} % (horas en el día)` : c.titulo;
+    $("ley-hora").textContent = `${diaLargo(T[E.dia])} · ${c.id === "hh" ? "día completo" : hh(h)}, hora de Lima`;
+    const conDato = capaActual.g.some((f) => f.some(Number.isFinite));
+    $("ley-fuente").textContent = (PRUEBA ? "DATOS DE PRUEBA · " : "") + `${nombreFuente(capaActual)} · ${modoLectura(capaActual)}` +
+      (conDato ? "" : ` · SIN DATOS para ${c.id === "hh" ? "este día (faltan horas)" : "esta hora"}: la capa queda vacía`);
     $("ley-min").textContent = d[0]; $("ley-max").textContent = d[1];
     const b = $("ley-barra"), bx = b.getContext("2d");
     bx.clearRect(0, 0, b.width, b.height);
     for (let x = 0; x < b.width; x++) { bx.fillStyle = `rgb(${color(c.rampa, x / (b.width - 1)).join(",")})`; bx.fillRect(x, 0, 1, b.height); }
+    if (E.sel && $("comparar-punto")) $("comparar-punto").innerHTML = compararPunto(E.sel);
   }
   if (mapa) mapa.on("click", (e) => {
     const p = e.lngLat, t = e.originalEvent && e.originalEvent.target;
@@ -692,19 +772,29 @@
   const subtitulo = (l) => [l.zona, l.alt != null ? `${miles(l.alt)} m de altitud` : "", l.libre ? "" : "coordenadas aproximadas"].filter(Boolean).join(" · ");
   const ponerSubtitulo = () => { if (E.sel && $("det-sub")) $("det-sub").textContent = subtitulo(E.sel); };
 
-  // Mismo punto y misma hora que el mapa: lo que dice el GFS base (interpolado a la celda) y lo que dice el modelo
+  // El punto, a la hora del mapa. Dos cosas distintas y rotuladas como tales:
+  //  1) «En el mapa»: el valor que pinta la capa visible en ese punto, con la misma cuenta que el mosaico
+  //     (valorEn): misma fuente, variable, día/hora, máscara y modo (suavizado o celdas).
+  //  2) «Por celda»: el valor de la celda que contiene el punto en cada fuente, para comparar GFS y modelo.
   function compararPunto(l) {
-    if (!l.serie || !base[E.hora]) return "";
-    const h = E.hora, j = l.cj, i = l.ci;
-    const fila = (n, o, cls) => `<tr class="${cls}"><td>${n}</td><td>${f1(o.t[j][i])} °C</td><td>${f0(o.rh[j][i])} %</td><td>${f0(o.w[j][i])} km/h</td></tr>`;
-    return `<table><thead><tr><th>${diaCorto(D.horas[h])}, ${hh(h)}</th><th>Temp.</th><th>Humedad</th><th>Viento</th></tr></thead><tbody>
-      ${fila("GFS base · interpolado", base[h], "")}${modeloActivo ? fila("Modelo · ~3 km", fino[h], "modelo") : '<tr><td colspan="4" class="tenue">Modelo · ~3 km: aún no publicado</td></tr>'}</tbody></table>`;
+    if (!l.serie || !capaActual) return "";
+    const c = capaActual, h = hSel(), j = l.cj, i = l.ci, gj = celda(latsG, l.lat), gi = celda(lonsG, l.lon);
+    const enMapa = !mapa ? '<p class="en-mapa">Este navegador no dibuja el mapa: abajo, los valores por celda.</p>' : `<p class="en-mapa">En el mapa ahora · ${CAPAS.find((x) => x.id === c.capa).titulo || "Horas húmedas"} · ${c.capa === "hh" ? `${diaCorto(T[c.dia])}, día completo` : `${diaCorto(D.horas[h])}, ${hh(h)}`}<br>
+      <b>${fmtCapa(c, valorEn(c, l.lat, l.lon))}</b> <span>${nombreFuente(c)} · ${modoLectura(c)}</span></p>`;
+    const fila = (n, o, jj, ii, fuenteFila) => `<tr class="${fuenteFila === c.fuente ? "visible" : ""}${fuenteFila === "fino" ? " modelo" : ""}"><td>${n}${fuenteFila === c.fuente ? "<small>en el mapa</small>" : ""}</td><td>${f1(o.t[jj][ii])} °C</td><td>${f0(o.rh[jj][ii])} %</td><td>${f0(o.w[jj][ii])} km/h</td></tr>`;
+    return `${enMapa}<table><caption>Por celda · ${diaCorto(D.horas[h])}, ${hh(h)} (hora de Lima)${c.capa === "hh" ? " · tabla horaria aparte" : ""}</caption>
+      <thead><tr><th>Fuente</th><th>Temp.</th><th>Humedad</th><th>Viento</th></tr></thead><tbody>
+      ${fila("GFS · celda ~27 km", grueso[h], gj, gi, "grueso")}
+      ${fila("GFS interpolado · celda 3 km", base[h], j, i, "base")}
+      ${modeloActivo ? fila("Modelo · celda 3 km", fino[h], j, i, "fino") : `<tr><td colspan="4" class="tenue">Modelo · celda 3 km: ${MODELO.cargando ? "cargando…" : "aún no publicado"}</td></tr>`}</tbody></table>`;
   }
 
   // ---------- 8. Selección y detalle ----------
+  // Elegir abre la ficha. Cerrar la ficha no borra la selección ni mueve la cámara: el lugar sigue marcado
+  // en el mapa y en la lista, y se vuelve a abrir tocándolo.
   function elegir(l, centrar) {
     lugares.forEach((x) => { if (x.pin) x.pin.classList.toggle("sel", x === l); });
-    E.sel = l;
+    E.sel = l; E.ficha = !!l;
     if (puntoLibre) { puntoLibre.remove(); puntoLibre = null; }
     if (l && mapa) {
       if (l.libre) {
@@ -712,20 +802,29 @@
         puntoLibre = new maplibregl.Marker({ element: b }).setLngLat([l.lon, l.lat]).addTo(mapa);
       }
       if (centrar) {
-        if (E.vista === "3d") mapa.flyTo({ center: [l.lon, l.lat], zoom: Math.max(mapa.getZoom(), 10), duration: 1400 });   // acerca al valle
-        else if (!mapa.getBounds().contains([l.lon, l.lat])) mapa.easeTo({ center: [l.lon, l.lat] });
+        if (E.vista === "3d") mapa.flyTo({ center: [l.lon, l.lat], zoom: Math.max(mapa.getZoom(), 10), duration: dur(1400) });   // acerca al valle
+        else if (!mapa.getBounds().contains([l.lon, l.lat])) mapa.easeTo({ center: [l.lon, l.lat], duration: dur(500) });
       }
     }
-    $("app").classList.toggle("con-detalle", !!l);
+    $("app").classList.toggle("con-detalle", E.ficha);
     pintarLateral(); pintarDetalle();
+  }
+  function cerrarFicha() {
+    E.ficha = false;
+    $("app").classList.remove("con-detalle");
+    pintarDetalle();
+    const f = document.querySelector('.fila[aria-current="true"]');
+    if (f && window.innerWidth >= 760) f.focus({ preventScroll: true });
   }
 
   function pintarDetalle() {
     const el = $("detalle"), l = E.sel;
-    if (!l) {
+    if (!l || !E.ficha) {
       el.innerHTML = `<div class="vacio">
         <svg width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#c2c2c2" stroke-width="1.6" aria-hidden="true"><path d="M22 39s12-10.6 12-20a12 12 0 1 0-24 0c0 9.4 12 20 12 20Z"/><circle cx="22" cy="19" r="4.2"/></svg>
-        <b>Elige un lugar</b>Selecciónalo en la lista o toca cualquier punto del mapa para ver qué tan favorable es el tiempo para la rancha, las horas con poco viento y sin lluvia, y el aviso listo para copiar.</div>`;
+        ${l ? `<b>${l.nombre} sigue seleccionado</b>Está marcado en el mapa y en la lista.<button class="boton" id="reabrir" style="margin-top:12px">Abrir su ficha</button>`
+          : "<b>Elige un lugar</b>Selecciónalo en la lista o toca cualquier punto del mapa para ver qué tan favorable es el tiempo para la rancha, las horas con poco viento y sin lluvia, y el aviso listo para copiar."}</div>`;
+      if (l) $("reabrir").onclick = () => elegir(l, false);
       return;
     }
     const R = C.rancha;
@@ -737,7 +836,7 @@
     if (sinAviso(l)) {            // sin datos completos o fuera de la zona: no hay gráfico, ventana ni mensaje
       el.innerHTML = `${cab}<div class="seccion">${veredicto}</div>
         <div class="notas"><p>Vigía solo emite aviso cuando tiene las 24 horas de hoy y de mañana y el punto está dentro de la zona del pronóstico. Un dato que falta no se toma como «seco» ni como «señal baja».</p></div>`;
-      $("cerrar").onclick = () => elegir(null);
+      $("cerrar").onclick = cerrarFicha;
       el.scrollTop = 0;
       return;
     }
@@ -763,7 +862,7 @@
       <div class="seccion">
         <p class="rotulo">Este punto, a la hora del mapa</p>
         <div class="punto" id="comparar-punto">${compararPunto(l)}</div>
-        <p class="apoyo" style="margin:0">Valor de la celda de ~3 km que contiene el punto (fila ${l.cj}, columna ${l.ci}; centro ${latsF[l.cj].toFixed(3)}, ${lonsF[l.ci].toFixed(3)}). Mueve la hora en el mapa para comparar.</p>
+        <p class="apoyo" style="margin:0">«En el mapa» es lo que pinta la capa visible en este punto. «Por celda» es el valor de la celda que contiene el punto en cada fuente (celda de 3 km: fila ${l.cj}, columna ${l.ci}; centro ${latsF[l.cj].toFixed(3)}, ${lonsF[l.ci].toFixed(3)}). La señal de rancha usa la fila «${modeloActivo ? "Modelo" : "GFS interpolado"} · celda 3 km». Cambia el día y la hora en el mapa para comparar.</p>
       </div>
 
       <div class="seccion">
@@ -800,7 +899,7 @@
         <p>Regla tipo Hutton: un día cumple con ${R.horasMinimas} o más horas de humedad ≥ ${R.humedadUmbral} % y mínima ≥ ${R.temperaturaMinima} °C; dos días seguidos dan señal alta. Se calibró en Gran Bretaña y no está validada en Áncash.</p>
         <p>La señal describe el tiempo previsto, no si hay rancha en la chacra. Vigía no indica productos, dosis ni aplicar. La lluvia viene directo del GFS (~27 km), no del modelo. ${modeloActivo ? "Los valores son estimaciones por celda de ~3 km, no por parcela." : "Mientras el modelo no esté publicado, los valores son GFS interpolado."} Las coordenadas de los pueblos son aproximadas, no de parcelas.${grillaExacta ? "" : " La cobertura usa los límites publicados de la grilla oficial, redondeados a 0.01°."}</p>
       </div>`;
-    $("cerrar").onclick = () => elegir(null);
+    $("cerrar").onclick = cerrarFicha;
     $("copiar").onclick = function () {
       const pon = (t) => { this.textContent = t; setTimeout(() => { this.textContent = "Copiar texto"; }, 1800); };
       const aMano = () => {                   // respaldo: seleccionar el texto y copiar con el método antiguo
@@ -878,28 +977,63 @@
 
   // Estados que la cabecera distingue: "Modelo a 3 km" (solo con salida válida), "Base" y "Sin datos".
   // Un fallo nunca se presenta como pronóstico.
+  let autoprueba = null;
+  function pintarEstado() {
+    const e = $("estado"), vieja = origenDatos === "ultima" ? `Última descarga disponible (${horaDescarga()}) · ` : "";
+    const guardada = origenDatos === "cache" ? ` · descarga de las ${horaDescarga()} (guardada)` : "";
+    e.className = "estado " + (PRUEBA ? "prueba" : vieja ? "base" : modeloActivo ? "ok" : "base");
+    let t;
+    if (PRUEBA === "paridad") {
+      const p = MODELO.paridad;
+      t = MODELO.cargando ? "Paridad: cargando el modelo…" : !p ? `Paridad: no hay modelo publicado${MODELO.fallo ? " (" + MODELO.fallo + ")" : ""}` : p.error ? `Paridad: no se pudo probar (${p.error})` :
+        `Paridad con el notebook: ${p.pasa ? "PASA" : "FALLA"} · dif. máx. RH ${p.dif[0].toExponential(1)} · T ${p.dif[1].toExponential(1)} · U ${p.dif[2].toExponential(1)} · V ${p.dif[3].toExponential(1)}`;
+    }
+    else if (PRUEBA === "geo") t = !autoprueba ? "Autoprueba del mapa: en curso…" :
+      `Autoprueba del mapa (modelo de PRUEBA): ${autoprueba.filter((x) => x.resultado === "pasó").length} de ${autoprueba.length} pasan · detalle en la consola`;
+    else if (PRUEBA === "modelo") t = modeloActivo ? "Modelo de PRUEBA (solo interpola) · no es el modelo de Kaggle" : MODELO.cargando ? "Base · cargando el modelo de PRUEBA…" : `El modelo de prueba falló: ${falloModelo}`;
+    else if (PRUEBA === "sin-red" || PRUEBA === "sin-webgl") t = `${vieja}${modeloActivo ? "Modelo a 3 km" : "Base"} · prueba «${PRUEBA}»`;
+    else if (PRUEBA) t = `Datos de prueba «${PRUEBA}» · no es un pronóstico`;
+    if (t) { $("estado-texto").textContent = t; return; }
+    $("estado-texto").innerHTML = modeloActivo ? `${vieja}Modelo a 3 km<span class="largo"> · ${MODELO.nombre} · pesos ${MODELO.version}${guardada}</span>`
+      : `${vieja}Base<span class="largo"> · ${MODELO.cargando ? "GFS interpolado mientras carga el modelo" : falloModelo ? "el modelo falló; se muestra el GFS interpolado" : "GFS interpolado; el modelo de Kaggle aún no está publicado"}${guardada}</span>`;
+  }
+  // Calcula los lugares y conserva lo que ya se conocía: la altitud pedida y el lugar seleccionado
+  function armarLugares() {
+    const alt = new Map(lugares.map((l) => [l.nombre, l.alt]));
+    lugares = C.lugares.concat(PRUEBA === "fuera" ? [{ nombre: "Lima (prueba)", zona: "fuera de la zona", lat: -12.05, lon: -77.04 }] : [])
+      .map(calcularLugar).map((l) => Object.assign(l, alt.get(l.nombre) != null ? { alt: alt.get(l.nombre) } : {}));
+    if (E.sel) {
+      const s = E.sel;
+      E.sel = s.libre ? Object.assign(calcularLugar({ nombre: s.nombre, zona: s.zona, lat: s.lat, lon: s.lon, libre: true }), s.alt != null ? { alt: s.alt } : {})
+        : lugares.find((l) => l.nombre === s.nombre) || null;
+      if (!E.sel) E.ficha = false;
+    }
+  }
+  function pintarTodo() {
+    pintarEstado(); pintarLateral(); marca("lista"); prepararMapa(); pintarSubControl(); pintarCapa(); pintarDetalle();
+  }
   function arrancar() {
-    // El pronóstico y el modelo se cargan a la vez; el modelo puede traer las coordenadas exactas de la grilla
-    return Promise.all([obtenerGFS(), cargarModelo()]).then(async ([d]) => {
-      D = d; prepararTiempo(); await prepararCampos();
-      lugares = C.lugares.concat(PRUEBA === "fuera" ? [{ nombre: "Lima (prueba)", zona: "fuera de la zona", lat: -12.05, lon: -77.04 }] : []).map(calcularLugar);
-      const e = $("estado"), vieja = origenDatos === "ultima" ? `Última descarga disponible (${horaDescarga()}) · ` : "";
-      e.classList.toggle("ok", modeloActivo && !PRUEBA && !vieja);
-      if (PRUEBA === "paridad") {
-        const p = MODELO.paridad;
-        $("estado-texto").textContent = !p ? `Paridad: no hay modelo publicado${MODELO.fallo ? " (" + MODELO.fallo + ")" : ""}` : p.error ? `Paridad: no se pudo probar (${p.error})` :
-          `Paridad con el notebook: ${p.pasa ? "PASA" : "FALLA"} · dif. máx. RH ${p.dif[0].toExponential(1)} · T ${p.dif[1].toExponential(1)} · U ${p.dif[2].toExponential(1)} · V ${p.dif[3].toExponential(1)}`;
-      }
-      else if (PRUEBA === "modelo") $("estado-texto").textContent = modeloActivo ? "Modelo de PRUEBA (solo interpola) · no es el modelo de Kaggle" : `El modelo de prueba falló: ${falloModelo}`;
-      else if (PRUEBA === "sin-red" || PRUEBA === "sin-webgl") $("estado-texto").textContent = `${vieja}${modeloActivo ? "Modelo a 3 km" : "Base"} · prueba «${PRUEBA}»`;
-      else if (PRUEBA) $("estado-texto").textContent = `Datos de prueba «${PRUEBA}» · no es un pronóstico`;
-      else if (modeloActivo) $("estado-texto").innerHTML = `${vieja}Modelo a 3 km<span class="largo"> · ${MODELO.nombre} · pesos ${MODELO.version}</span>`;
-      else $("estado-texto").innerHTML = `${vieja}Base<span class="largo"> · ${falloModelo ? "el modelo falló; se muestra el GFS interpolado" : "GFS interpolado; el modelo de Kaggle aún no está publicado"}</span>`;
-      pintarLateral(); prepararMapa(); pintarSubControl(); pintarCapa();
+    // El modelo se carga en paralelo y NO bloquea el primer mapa: primero se muestra la base (rotulada como
+    // tal) y, cuando el modelo está listo y su salida es válida, se recalcula todo con él.
+    const modelo = cargarModelo();
+    return obtenerGFS().then(async (d) => {
+      marca("gfs"); D = d; prepararTiempo(); await prepararCampos(); marca("campos");
+      armarLugares(); pintarTodo();
       pedirAltitud(lugares.filter((l) => l.serie)).then(ponerSubtitulo);
+      modelo.then(async () => {
+        if (MODELO.conectado) { await prepararCampos(); armarLugares(); }
+        else falloModelo = MODELO.fallo;
+        pintarTodo(); marca("modelo");
+        if (PRUEBA === "geo") {
+          const g = await georreferencia(), c = await coherencia();
+          autoprueba = g.concat(c); window.VIGIA_AUTOPRUEBA = autoprueba;
+          console.table(autoprueba); pintarEstado();
+        }
+      });
     }).catch((err) => {
       console.error("Vigía:", err);
       D = null; T = null;
+      $("estado").className = "estado nd";
       $("estado-texto").textContent = "Sin datos";
       $("fecha").textContent = "Sin pronóstico"; $("subfecha").textContent = "No se muestra ningún aviso.";
       $("fichas").innerHTML = ""; $("lista").innerHTML = "";
@@ -926,10 +1060,123 @@
     });
     return res;
   }
+  // ---------- 11. Autopruebas del mapa (?prueba=geo, o VIGIA_PRUEBAS.georreferencia() / .coherencia()) ----------
+  // georreferencia(): un campo LINEAL y ASIMÉTRICO conocido, T = 12 + 7.3·(lat + 9.25) − 2.9·(lon + 77.5), recorre
+  // todo el camino (tensor de entrada → modelo → salida → mosaico). La interpolación bilineal reproduce un campo
+  // lineal sin error, así que cualquier inversión norte/sur, trasposición o corrimiento de media celda se ve como
+  // una diferencia (media celda = 0.1 °C; inversión norte/sur ≈ 13 °C). La tolerancia es 0.001 °C.
+  async function georreferencia() {
+    const r = [], anota = (prueba, pasa, detalle) => r.push({ prueba, resultado: pasa ? "pasó" : "falló", detalle });
+    const f = (lat, lon) => 12 + 7.3 * (lat + 9.25) - 2.9 * (lon + 77.5), TOL = 1e-3;
+    const nLat = latsG.length, nLon = lonsG.length;
+    const sint = (utc, completa) => {
+      const g = { t: [], rh: [], u: [], v: [], pp: [] };
+      utc.forEach((_, h) => {
+        g.t.push(latsG.map((la, j) => lonsG.map((lo, i) => f(la, lo) + h)));          // cada hora suma 1 °C: delata la hora usada
+        g.rh.push(latsG.map((_, j) => lonsG.map((_, i) => 40 + j)));                    // RH crece hacia el norte
+        g.u.push(latsG.map(() => lonsG.map((_, i) => i)));                              // U crece hacia el este
+        g.v.push(latsG.map((_, j) => lonsG.map(() => -j)));
+        g.pp.push(latsG.map(() => lonsG.map(() => 0)));
+      });
+      return { utc, completa: completa || utc.map(() => true), g };
+    };
+    const t0 = 1764979200;                         // 2025-12-06 00:00 UTC: hora redonda
+    // 1) Tensor de entrada: fila 0 = norte, columna 0 = oeste, orden RH, T (K), U, V
+    const d1 = sint([0, 1, 2].map((k) => t0 + k * 3600)), e1 = tensorEntrada(d1), P = nLat * nLon * 4;
+    const enX = (k, q, r0, c0, v) => e1.x[(k * 3 + q) * P + (r0 * nLon + c0) * 4 + v];
+    anota("Entrada · fila 0 es el norte", Math.abs(enX(0, 2, 0, 0, 1) - (f(latsG[nLat - 1], lonsG[0]) + 273.15)) < TOL && enX(0, 2, 0, 0, 0) === 40 + nLat - 1,
+      `T noroeste ${(enX(0, 2, 0, 0, 1) - 273.15).toFixed(3)} °C, esperado ${f(latsG[nLat - 1], lonsG[0]).toFixed(3)}`);
+    anota("Entrada · columna 0 es el oeste y orden RH,T,U,V", enX(0, 2, 0, nLon - 1, 2) === nLon - 1 && enX(0, 2, nLat - 1, 0, 3) === 0 && enX(0, 2, 0, 0, 3) === -(nLat - 1),
+      `U este ${enX(0, 2, 0, nLon - 1, 2)}, V norte ${enX(0, 2, 0, 0, 3)}`);
+    anota("Entrada · temperatura en kelvin", Math.abs(enX(0, 2, 5, 5, 1) - (f(latsG[nLat - 6], lonsG[5]) + 273.15)) < TOL, "T + 273.15");
+    anota("Entrada · hora UTC", String(e1.hora) === "0,1,2", `horas ${e1.hora.join(",")}`);
+    // 2) Ventana [t-2, t-1, t] con un hueco: falta la hora 1 y la hora 3 está incompleta
+    const d2 = sint([0, 2, 3, 4].map((k) => t0 + k * 3600), [true, true, false, true]), e2 = tensorEntrada(d2);
+    const T2 = (k, q) => Math.round(e2.x[(k * 3 + q) * P + 1] - 273.15 - f(latsG[nLat - 1], lonsG[0]));   // índice de hora (en d2) que entró
+    // Muestras completas: horas 0, 2, 4 (índices 0, 1, 3).
+    //   hora 2: t-2 = hora 0 (índice 0) · t-1 = hora 1, que falta → se repite t (índice 1) · t = índice 1  → [0, 1, 1]
+    //   hora 4: t-2 = hora 2 (índice 1) · t-1 = hora 3, incompleta → se repite t (índice 3) · t = índice 3 → [1, 3, 3]
+    anota("Ventana · hueco y hora incompleta repiten la hora t (como el notebook)",
+      e2.n === 3 && [T2(1, 0), T2(1, 1), T2(1, 2)].join() === "0,1,1" && [T2(2, 0), T2(2, 1), T2(2, 2)].join() === "1,3,3",
+      `hora 2: [${[T2(1, 0), T2(1, 1), T2(1, 2)]}] · hora 4: [${[T2(2, 0), T2(2, 1), T2(2, 2)]}] (índices de hora usados)`);
+    // 3) Salida del modelo de PRUEBA: debe dar el campo lineal en el centro de cada celda fina (fila 0 = sur)
+    try {
+      if (!window.ort) await cargarGuion(C.modelo.motor + "ort.min.js");
+      ort.env.wasm.wasmPaths = C.modelo.motor; ort.env.wasm.numThreads = 1;
+      const fx = window.VIGIA_FIXTURES.modeloDePrueba({ latsG, lonsG, latsF, lonsF, pos });
+      const ses = await ort.InferenceSession.create(new Uint8Array(fx.bytes), { executionProviders: ["wasm"] });
+      const sal = await inferir(d1, ses, fx.meta), o = sal[2];
+      let peor = 0, dj = 0, di = 0;
+      latsF.forEach((la, j) => lonsF.forEach((lo, i) => { const dd = Math.abs(o.t[j][i] - (f(la, lo) + 2)); if (dd > peor) { peor = dd; dj = j; di = i; } }));
+      const P3 = [["centro", 35, 17], ["esquina suroeste", 0, 0], ["esquina noreste", 69, 34]].map(([n, j, i]) => `${n} ${o.t[j][i].toFixed(3)}/${(f(latsF[j], lonsF[i]) + 2).toFixed(3)}`);
+      anota("Salida · campo lineal en las 2450 celdas (sin inversión, trasposición ni media celda)", peor < TOL, `peor diferencia ${peor.toExponential(1)} °C (fila ${dj}, col ${di}) · ${P3.join(" · ")}`);
+      anota("Salida · fila 0 es el sur", o.rh[0][0] < o.rh[69][0] && o.u[0][34] > o.u[0][0], `RH sur ${o.rh[0][0].toFixed(2)} < norte ${o.rh[69][0].toFixed(2)} · U oeste ${o.u[0][0].toFixed(2)} < este ${o.u[0][34].toFixed(2)}`);
+    } catch (e) { anota("Salida del modelo de prueba", false, "no se pudo ejecutar: " + e.message); }
+    // 4) Mosaico: el valor de cada píxel es el del campo en el centro del píxel (proyección y orientación del mapa).
+    //    Entre el último centro de celda y el borde de la cobertura (media celda) se mantiene el valor de la
+    //    celda del borde: no se extrapola. Por eso lo esperado se calcula con la coordenada limitada a los centros.
+    const gf = latsF.map((la) => lonsF.map((lo) => f(la, lo)));
+    const lim = (x, c) => Math.min(Math.max(x, c[0]), c[c.length - 1]);
+    const esperado = (la, lo) => f(lim(la, latsF), lim(lo, lonsF));
+    const capa = (celdas) => ({ g: gf, lats: latsF, lons: lonsF, celdas });
+    const tile = (lat, lon, z) => { const n = 2 ** z, xt = (lon + 180) / 360 * n, yt = (1 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / Math.PI) / 2 * n;
+      return { z, x: Math.floor(xt), y: Math.floor(yt), px: Math.floor((xt % 1) * LADO), py: Math.floor((yt % 1) * LADO) }; };
+    const prueba = [["Huaraz", -9.5278, -77.5278], ["borde sur", Z.latMin + 0.004, -77.6], ["borde este", -9.2, Z.lonMax - 0.004]];
+    prueba.forEach(([n, la, lo]) => {
+      const q = tile(la, lo, 11), ras = rasterDatos(capa(false), q.z, q.x, q.y), v = ras[q.py * LADO + q.px];
+      const lp = latPixel(q.z, q.y, q.py), op = lonPixel(q.z, q.x, q.px);
+      const enPix = Math.abs(lp - la) < 360 / 2 ** q.z / LADO && Math.abs(op - lo) < 360 / 2 ** q.z / LADO;
+      anota(`Mosaico · ${n}: el píxel cae sobre el punto y vale el campo`, enPix && Math.abs(v - esperado(lp, op)) < TOL && v === valorEn(capa(false), lp, op),
+        `píxel ${lp.toFixed(4)}, ${op.toFixed(4)} · ${v.toFixed(3)} °C, esperado ${esperado(lp, op).toFixed(3)} · la lectura del punto (valorEn) da el mismo número`);
+      const rc = rasterDatos(capa(true), q.z, q.x, q.y)[q.py * LADO + q.px], cj = celda(latsF, lp), ci = celda(lonsF, op);
+      anota(`Mosaico con celdas · ${n}: vale el centro de su celda`, rc === gf[cj][ci], `celda ${cj}, ${ci} · ${rc.toFixed(3)} °C`);
+    });
+    // 5) Fuera de cobertura y hueco: transparentes y sin valor
+    const qf = tile(Z.latMin - 0.02, -77.6, 11), rf = rasterDatos(capa(false), qf.z, qf.x, qf.y)[qf.py * LADO + qf.px];
+    anota("Fuera de cobertura · no se extrapola", Number.isNaN(rf) && Number.isNaN(valorEn(capa(false), Z.latMin - 0.02, -77.6)), "mosaico transparente y lectura «s/d»");
+    const gh = gf.map((fila) => fila.slice()); gh[30][17] = NaN;
+    const ch = { g: gh, lats: latsF, lons: lonsF, celdas: true }, qh = tile(latsF[30], lonsF[17], 11);
+    anota("Hueco en la grilla · se deja transparente, no 0", Number.isNaN(rasterDatos(ch, qh.z, qh.x, qh.y)[qh.py * LADO + qh.px]) && Number.isNaN(valorEn(ch, latsF[30], lonsF[17])), "celda 30, 17 sin dato");
+    return r;
+  }
+  // coherencia(): para el lugar elegido, en cada combinación de fuente × celdas × capa × día, comprueba que
+  // (a) la lectura «En el mapa» de la ficha es la misma cuenta que el píxel del mosaico, y (b) con «Ver celdas»
+  // coincide con la fila de la tabla «Por celda» de la fuente visible. Deja el estado del mapa como estaba.
+  async function coherencia() {
+    const l = E.sel || lugares.find((x) => x.serie), r = [], antes = { fuente: E.fuente, celdas: E.celdas, capa: E.capa, dia: E.dia, hd: E.hd };
+    if (!l || !l.serie) return [{ prueba: "coherencia", resultado: "no ejecutada", detalle: "no hay un lugar con datos" }];
+    const n = 2 ** 11, xt = (l.lon + 180) / 360 * n, yt = (1 - Math.log(Math.tan(Math.PI / 4 + l.lat * Math.PI / 360)) / Math.PI) / 2 * n;
+    const q = { x: Math.floor(xt), y: Math.floor(yt), px: Math.floor((xt % 1) * LADO), py: Math.floor((yt % 1) * LADO) };
+    const lp = latPixel(11, q.y, q.py), op = lonPixel(11, q.x, q.px);
+    for (const fuenteM of modeloActivo ? ["base", "modelo"] : ["base"]) for (const cel of [false, true]) for (const cap of ["t", "rh", "w", "hh"]) for (const dia of ["hoy", "man"]) {
+      Object.assign(E, { fuente: fuenteM, celdas: cel, capa: cap, dia, hd: 14 }); pintarCapa();
+      const c = capaActual, pix = rasterDatos(c, 11, q.x, q.y)[q.py * LADO + q.px], v = valorEn(c, lp, op);
+      const mismo = pix === v || (Number.isNaN(pix) && Number.isNaN(v));
+      let fila = true, det = `${nombreFuente(c)} · ${modoLectura(c)} · ${cap} · ${dia}: píxel ${fmtCapa(c, pix)}`;
+      if (cel && cap !== "hh") {
+        const h = hSel(), src = { fino, base, grueso }[c.fuente], gj = c.fuente === "grueso" ? celda(latsG, l.lat) : l.cj, gi = c.fuente === "grueso" ? celda(lonsG, l.lon) : l.ci;
+        const tabla = src[h][cap][gj][gi], punto = valorEn(c, l.lat, l.lon);
+        fila = tabla === punto; det += ` · tabla ${fmtCapa(c, tabla)} · punto ${fmtCapa(c, punto)}`;
+      }
+      if (cap === "hh") {
+        // Las horas húmedas de la celda del lugar (fuente de la señal) son las mismas que dice su ficha
+        const hhLugar = (dia === "hoy" ? l.hoy : l.man).horas, ref = horasHumedas[dia][modeloActivo ? "fino" : "base"][l.cj][l.ci];
+        fila = ref === hhLugar; det += ` · celda ${ref} h · ficha ${hhLugar} h`;
+        if (cel && c.fuente === "fino") { fila = fila && valorEn(c, l.lat, l.lon) === hhLugar; }
+      }
+      r.push({ prueba: `${l.nombre} · ${fuenteM}${cel ? " + celdas" : ""} · ${cap} · ${dia}`, resultado: mismo && fila ? "pasó" : "falló", detalle: det });
+    }
+    Object.assign(E, antes); pintarSubControl(); pintarCapa();
+    [...$("fuentes").children].forEach((x) => x.setAttribute("aria-pressed", x.dataset.fuente === E.fuente));
+    return r;
+  }
   // Funciones puras y estado a la vista, solo para las pruebas (ver README): no cambian el estado de la app
   window.VIGIA_PRUEBAS = {
+    georreferencia, coherencia, rasterDatos, tensorEntrada, latPixel, lonPixel,
     uv, pos, celda, bilineal, valorEn, evaluarDia, dentro, aLima, aUnix, salidaValida, pedidosGFS,
-    estado: () => ({ D, T, lugares, modeloActivo, falloModelo, capaActual, E, Z, latsG, lonsG, latsF, lonsF, grillaExacta, origenDatos, base, fino, MODELO }),
+    estado: () => ({ D, T, lugares, modeloActivo, falloModelo, capaActual, E, Z, latsG, lonsG, latsF, lonsF, grillaExacta, origenDatos, base, fino, MODELO, mapa }),
+    // Milisegundos desde que empezó a cargar la página hasta cada hito (mapa, gfs, campos, lista, capa)
+    tiempos: () => Object.fromEntries(performance.getEntriesByType("mark").filter((m) => m.name.startsWith("vigia-")).map((m) => [m.name.slice(6), Math.round(m.startTime)])),
     // Mayor diferencia entre la salida del modelo y la base, por variable (0 con el modelo de prueba, que solo interpola)
     difModeloBase: () => ["t", "rh", "u", "v"].map((k) => { let m = 0; fino.forEach((f, h) => { if (D.completa[h]) f[k].forEach((fila, j) => fila.forEach((x, i) => { const d = Math.abs(x - base[h][k][j][i]); if (!(d <= m)) m = d; })); }); return m; })
   };

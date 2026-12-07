@@ -21,6 +21,19 @@ App web estática (HTML, CSS y JavaScript, sin compilación). Corre en cualquier
 
 Si `models/vigia.json` no existe o algo falla, la app queda en **«Base»** (GFS interpolado, sin IA) y lo dice en la cabecera. No hay ningún interruptor manual para decir «Modelo a 3 km».
 
+El modelo se carga **en paralelo**: la lista y el mapa aparecen con la base (rotulada «Base · GFS interpolado mientras carga el modelo») y, cuando el modelo está listo y su salida es válida, todo se recalcula con él sin perder el lugar elegido.
+
+## Cómo leer el mapa
+
+- **Día del mapa** (Hoy / Mañana) vale para las cuatro capas, y la **hora** se elige dentro de ese día (hora de Lima). Cambiar de capa no cambia ni el día ni la hora. La leyenda muestra siempre el día, la hora, la fuente y el modo («lectura suavizada» o «celda»).
+- El **resumen de la izquierda** (Alta / Media / Baja y la lista) siempre cuenta hoy **y** mañana: no cambia con el día del mapa.
+- **Horas húmedas** cuenta, celda por celda, las horas con humedad ≥ 90 % del día elegido. No es la regla completa. Si a ese día le falta alguna hora, la celda queda vacía (nunca «0 h»).
+- **GFS base · ~27 km** con «Ver celdas» muestra el GFS tal como llega; sin «Ver celdas», interpolado a 3 km. **Modelo · ~3 km** muestra las celdas de la salida del modelo. La escala de colores es la misma para las tres.
+- En la ficha, **«En el mapa ahora»** es lo que pinta la capa visible en ese punto (misma cuenta que el mosaico). **«Por celda»** es el valor de la celda que contiene el punto en cada fuente; la fila marcada «en el mapa» es la fuente visible.
+- Cerrar la ficha no borra la selección ni mueve la cámara: el lugar sigue marcado y se vuelve a abrir tocándolo.
+- Cada mosaico de datos lleva en su dirección la versión de la capa que pinta (`vigia://versión/z/x/y`): al arrastrar rápido la hora, ningún mosaico sale con los datos de otra hora. Mientras llegan los de la última elección, la leyenda dice «Actualizando la capa…».
+- Con «reducir movimiento» activado en el sistema, las transiciones de cámara son instantáneas.
+
 ## Estados que distingue la cabecera
 
 | Texto | Significa |
@@ -41,6 +54,7 @@ Modos por URL (`/app/?prueba=…`). Todos quedan rotulados en la cabecera y los 
 
 | Modo | Qué simula | Resultado esperado |
 |---|---|---|
+| `geo` | Autoprueba del mapa con el modelo de prueba: campo lineal y asimétrico por todo el camino (entrada → modelo → salida → mosaico) y coherencia ficha/capa en 32 combinaciones | «Autoprueba del mapa: 47 de 47 pasan»; detalle en `console.table` y en `window.VIGIA_AUTOPRUEBA` |
 | `modelo` | Un modelo ONNX mínimo que solo interpola | Estado «Modelo de PRUEBA»; `VIGIA_PRUEBAS.difModeloBase()` da ~0 en las 4 variables |
 | `paridad` | Repite `models/paridad.json` (entrada sintética del notebook) | «Paridad con el notebook: PASA» |
 | `humedo` | Tiempo húmedo y templado, más hacia el norte | Señales alta, media y baja |
@@ -52,7 +66,9 @@ Modos por URL (`/app/?prueba=…`). Todos quedan rotulados en la cabecera y los 
 | `sin-red` | Open-Meteo no responde y hay copia | «Última descarga disponible» |
 | `sin-webgl` | Navegador sin WebGL | Mensaje en el mapa; lista, ficha y aviso siguen |
 
-En la consola, `VIGIA_PRUEBAS` expone las funciones puras (`uv`, `pos`, `celda`, `bilineal`, `valorEn`, `evaluarDia`, `dentro`, `aLima`, `aUnix`, `salidaValida`, `pedidosGFS`) y `estado()`.
+En la consola, `VIGIA_PRUEBAS` expone las funciones puras (`uv`, `pos`, `celda`, `bilineal`, `valorEn`, `rasterDatos`, `tensorEntrada`, `evaluarDia`, `dentro`, `aLima`, `aUnix`, `salidaValida`, `pedidosGFS`), `estado()`, `tiempos()` (milisegundos hasta cada hito de la carga: `gfs`, `campos`, `lista`, `capa`, `mapa`, `modelo`), `georreferencia()` y `coherencia()` (con un lugar elegido).
+
+Con el modelo real publicado, `coherencia()` repite la comparación ficha/capa con sus salidas; `?prueba=geo` siempre usa el modelo de prueba, porque solo una interpolación permite saber de antemano el valor exacto de cada celda.
 
 ## Lo que la app dice y lo que no
 
