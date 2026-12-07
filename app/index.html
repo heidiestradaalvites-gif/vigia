@@ -27,7 +27,7 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
   /* ---------- Estructura ---------- */
-  .app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+  .app { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); height: 100%; }
   .barra { display: flex; align-items: center; gap: 14px; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
   .marca { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .marca svg { flex: none; }
@@ -35,7 +35,11 @@
   .marca span { color: var(--ink-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .barra .hueco { flex: 1; }
   .estado { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; color: var(--ink-2); background: var(--surface-2); white-space: nowrap; }
-  .estado i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .estado i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+  /* Un estado largo (nombre del modelo, huella, descarga guardada) se recorta con «…»; el texto completo va en title */
+  .estado { min-width: 0; flex: 0 1 auto; overflow: hidden; }
+  #estado-texto { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .marca { flex: 0 1 auto; }
   .estado.ok i { background: var(--good); }
 
   .cuerpo { display: grid; grid-template-columns: 348px minmax(0, 1fr) 408px; min-height: 0; }
