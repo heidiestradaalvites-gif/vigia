@@ -54,6 +54,7 @@ Modos por URL (`/app/?prueba=…`). Todos quedan rotulados en la cabecera y los 
 
 | Modo | Qué simula | Resultado esperado |
 |---|---|---|
+| `red` | Una red con la misma arquitectura que el modelo del notebook y pesos al azar | Rótulo «Red de PRUEBA (pesos al azar)» y el tiempo de inferencia de las 52 h (1,3–1,6 s en la PC de pruebas). Sus mapas no significan nada |
 | `geo` | Autoprueba del mapa con el modelo de prueba: campo lineal y asimétrico por todo el camino (entrada → modelo → salida → mosaico) y coherencia ficha/capa en 32 combinaciones | «Autoprueba del mapa: 47 de 47 pasan»; detalle en `console.table` y en `window.VIGIA_AUTOPRUEBA` |
 | `modelo` | Un modelo ONNX mínimo que solo interpola | Estado «Modelo de PRUEBA»; `VIGIA_PRUEBAS.difModeloBase()` da ~0 en las 4 variables |
 | `paridad` | Repite `models/paridad.json` (entrada sintética del notebook) | «Paridad con el notebook: PASA» |

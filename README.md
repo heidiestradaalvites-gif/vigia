@@ -34,10 +34,12 @@ La cabecera dice con qué está trabajando: «Modelo a 3 km · … · pesos `xxx
 ## Cómo reproducir el modelo
 
 1. En Kaggle, pestaña *Code* de la competencia → *New Notebook* → *File → Import Notebook* → sube [train/submission_notebook.ipynb](train/submission_notebook.ipynb).
-2. *Settings → Accelerator → GPU T4* y *Run All*. Solo usa la data oficial.
-3. De *Output* salen `submission.csv` (el envío) y la carpeta `models/` (`modelo.pt`, `vigia.onnx`, `vigia.json`, `paridad.json`). Copia esa carpeta a [models/](models/).
+2. *Settings → Accelerator → GPU T4*, *Internet* activado y *Save & Run All*. Solo usa la data oficial.
+3. De *Output* sale `vigia_corrida.zip` con todo lo de esa corrida: `submission.csv` (el envío) y la carpeta `models/` (`modelo.pt`, `vigia.onnx`, `vigia.json`, `paridad.json`), que se copia a [models/](models/).
 
-El notebook comprueba el contrato de la data, valida con las últimas dos semanas de junio, compara contra la climatología y el GFS interpolado, y verifica que el archivo exportado para la app da lo mismo que el CSV.
+Los pasos completos, qué revisar en el registro y qué hacer con el zip están en [train/CORRIDA_KAGGLE.md](train/CORRIDA_KAGGLE.md).
+
+El notebook comprueba el contrato de la data, valida con las últimas dos semanas de junio, compara contra la climatología y el GFS interpolado, y verifica que el archivo exportado para la app da lo mismo que el CSV. [train/validar_submission.ps1](train/validar_submission.ps1) revisa el CSV antes de subirlo y comprueba que el CSV y los archivos del modelo sean de la misma corrida.
 
 ## Cómo usa el producto al modelo
 

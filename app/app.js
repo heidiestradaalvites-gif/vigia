@@ -180,16 +180,17 @@
   const creciente = (v, n) => Array.isArray(v) && v.length === n && v.every((x, i) => Number.isFinite(x) && (!i || x > v[i - 1]));
   async function cargarModelo() {
     let meta = null, bytes = null;
-    if (PRUEBA === "modelo" || PRUEBA === "geo") {   // modelo de PRUEBA armado en pruebas.js: interpola, no es el de Kaggle
-      const f = window.VIGIA_FIXTURES.modeloDePrueba({ latsG, lonsG, latsF, lonsF, pos });
+    if (PRUEBA === "modelo" || PRUEBA === "geo" || PRUEBA === "red") {   // modelos de PRUEBA armados en pruebas.js: no son el de Kaggle
+      const f = window.VIGIA_FIXTURES[PRUEBA === "red" ? "redDePrueba" : "modeloDePrueba"]({ latsG, lonsG, latsF, lonsF, pos });
       meta = f.meta; bytes = f.bytes;
     } else {
       if (!C.modelo || !C.modelo.meta || ["antiguo", "faltantes", "sin-lluvia", "humedo", "fuera", "caida"].includes(PRUEBA)) return;   // las fixtures de datos no pasan por el modelo
+      MODELO.cargando = true;                      // mientras se averigua si hay modelo, la cabecera dice «cargando», no «no publicado»
       try {
         const r = await fetch(C.modelo.meta, { cache: "no-cache" });
-        if (!r.ok) return;                         // no hay modelo publicado: modo base, sin error
+        if (!r.ok) { MODELO.cargando = false; return; }    // no hay modelo publicado: modo base, sin error
         meta = await r.json();
-      } catch (e) { return; }
+      } catch (e) { MODELO.cargando = false; return; }
     }
     MODELO.cargando = true;
     try {
@@ -246,27 +247,38 @@
     return { x, hora, hs, n, forma: [n, 3, nLat, nLon, 4] };
   }
   // Ejecuta el modelo y devuelve un campo por hora en la grilla fina (NaN donde no hay salida).
+  // Se ejecuta en tandas de LOTE horas y entre tanda y tanda se devuelve el control al navegador: así la
+  // página no se congela mientras calcula y la cabecera puede mostrar el avance.
+  const LOTE = 8;
   async function inferir(d, sesion, m) {
     d = d || D; sesion = sesion || MODELO.sesion; m = m || MODELO.meta;
     const propio = d === D && sesion === MODELO.sesion, F = latsF.length, K = lonsF.length;
-    const { x, hora, hs, n, forma } = tensorEntrada(d);
+    const { x, hora, hs, n, forma } = tensorEntrada(d), P1 = forma[1] * forma[2] * forma[3] * forma[4];
     const sal = d.utc.map(() => { const v = latsF.map(() => new Array(K).fill(NaN)); return { t: v, rh: v, u: v, v }; });
     if (!n) return sal;
     const t0 = performance.now();
-    const res = await sesion.run({ [m.entradas.x]: new ort.Tensor("float32", x, forma), [m.entradas.hora]: new ort.Tensor("int64", hora, [n]) });
-    if (propio) { MODELO.ms = Math.round(performance.now() - t0); MODELO.horas = n; }
-    const y = res[m.salida];
-    if (!y || String(y.dims) !== String([n, F, K, 4])) throw new Error(`el modelo devolvió la forma ${y && y.dims}`);
-    hs.forEach((h, k) => {
-      const o = { rh: [], t: [], u: [], v: [] };
-      let q = k * F * K * 4;
-      for (let j = 0; j < F; j++) {
-        const a = new Array(K), b = new Array(K), c = new Array(K), d = new Array(K);
-        for (let i = 0; i < K; i++) { a[i] = y.data[q++]; b[i] = y.data[q++] - 273.15; c[i] = y.data[q++]; d[i] = y.data[q++]; }
-        o.rh.push(a); o.t.push(b); o.u.push(c); o.v.push(d);
+    for (let ini = 0; ini < n; ini += LOTE) {
+      const fin = Math.min(ini + LOTE, n), k = fin - ini;
+      const res = await sesion.run({ [m.entradas.x]: new ort.Tensor("float32", x.subarray(ini * P1, fin * P1), [k].concat(forma.slice(1))),
+        [m.entradas.hora]: new ort.Tensor("int64", hora.subarray(ini, fin), [k]) });
+      const y = res[m.salida];
+      if (!y || String(y.dims) !== String([k, F, K, 4])) throw new Error(`el modelo devolvió la forma ${y && y.dims}`);
+      for (let s = 0; s < k; s++) {
+        const o = { rh: [], t: [], u: [], v: [] };
+        let q = s * F * K * 4;
+        for (let j = 0; j < F; j++) {
+          const a = new Array(K), b = new Array(K), c = new Array(K), e = new Array(K);
+          for (let i = 0; i < K; i++) { a[i] = y.data[q++]; b[i] = y.data[q++] - 273.15; c[i] = y.data[q++]; e[i] = y.data[q++]; }
+          o.rh.push(a); o.t.push(b); o.u.push(c); o.v.push(e);
+        }
+        sal[hs[ini + s]] = o;
       }
-      sal[h] = o;
-    });
+      if (propio && fin < n) {
+        if (!PRUEBA) $("estado-texto").textContent = `Base · calculando el modelo de 3 km: ${fin} de ${n} h`;
+        await new Promise((ok) => setTimeout(ok, 0));
+      }
+    }
+    if (propio) { MODELO.ms = Math.round(performance.now() - t0); MODELO.horas = n; }
     return sal;
   }
   // Paridad (?prueba=paridad): la misma entrada de referencia que guardó el notebook debe dar aquí la
@@ -599,6 +611,9 @@
     // OpenStreetMap y del relieve (el evento «load» espera a todos y, con red lenta, tarda o no llega).
     mapaListo = new Promise((ok) => { const ver = () => { if (mapa.getSource("datos")) ok(); else mapa.once("styledata", ver); }; ver(); });
     mapa.on("load", () => marca("mapa"));        // primer dibujo completo del mapa base
+    // Al pedir una capa nueva mientras la anterior aún carga, el motor cancela la anterior y avisa con un
+    // «AbortError». Es lo esperado (gana la última elección): se calla solo ese aviso; los demás errores se muestran.
+    mapa.on("error", (e) => { const x = e && e.error; if (x && (x.name === "AbortError" || /AbortError/.test(String(x.message || x)))) return; console.error("Mapa:", x || e); });
     mapa.on("zoom", () => $("mapa").classList.toggle("con-nombres", mapa.getZoom() >= 9.3));   // de cerca, los nombres quedan fijos
     mapa.on("load", () => { try { mapa.setSky({ "sky-color": "#dfe7ef", "horizon-color": "#f3f1ec", "fog-color": "#f3f1ec", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.3 }); } catch (e) { /* versiones sin cielo */ } });
   } catch (err) {
@@ -786,7 +801,7 @@
       <thead><tr><th>Fuente</th><th>Temp.</th><th>Humedad</th><th>Viento</th></tr></thead><tbody>
       ${fila("GFS · celda ~27 km", grueso[h], gj, gi, "grueso")}
       ${fila("GFS interpolado · celda 3 km", base[h], j, i, "base")}
-      ${modeloActivo ? fila("Modelo · celda 3 km", fino[h], j, i, "fino") : `<tr><td colspan="4" class="tenue">Modelo · celda 3 km: ${MODELO.cargando ? "cargando…" : "aún no publicado"}</td></tr>`}</tbody></table>`;
+      ${modeloActivo ? fila("Modelo · celda 3 km", fino[h], j, i, "fino") : `<tr><td colspan="4" class="tenue">Modelo · celda 3 km: ${MODELO.cargando ? "cargando…" : falloModelo ? "no disponible: el modelo falló y se muestra la base" : "aún no publicado"}</td></tr>`}</tbody></table>`;
   }
 
   // ---------- 8. Selección y detalle ----------
@@ -990,12 +1005,14 @@
     }
     else if (PRUEBA === "geo") t = !autoprueba ? "Autoprueba del mapa: en curso…" :
       `Autoprueba del mapa (modelo de PRUEBA): ${autoprueba.filter((x) => x.resultado === "pasó").length} de ${autoprueba.length} pasan · detalle en la consola`;
+    else if (PRUEBA === "red") t = modeloActivo ? `Red de PRUEBA (pesos al azar) · no es el modelo de Kaggle · ${MODELO.horas} h en ${MODELO.ms} ms` : MODELO.cargando ? "Base · cargando la red de PRUEBA…" : `La red de prueba falló: ${falloModelo}`;
     else if (PRUEBA === "modelo") t = modeloActivo ? "Modelo de PRUEBA (solo interpola) · no es el modelo de Kaggle" : MODELO.cargando ? "Base · cargando el modelo de PRUEBA…" : `El modelo de prueba falló: ${falloModelo}`;
     else if (PRUEBA === "sin-red" || PRUEBA === "sin-webgl") t = `${vieja}${modeloActivo ? "Modelo a 3 km" : "Base"} · prueba «${PRUEBA}»`;
     else if (PRUEBA) t = `Datos de prueba «${PRUEBA}» · no es un pronóstico`;
-    if (t) { $("estado-texto").textContent = t; return; }
+    if (t) { $("estado-texto").textContent = t; e.title = t; return; }
     $("estado-texto").innerHTML = modeloActivo ? `${vieja}Modelo a 3 km<span class="largo"> · ${MODELO.nombre} · pesos ${MODELO.version}${guardada}</span>`
       : `${vieja}Base<span class="largo"> · ${MODELO.cargando ? "GFS interpolado mientras carga el modelo" : falloModelo ? "el modelo falló; se muestra el GFS interpolado" : "GFS interpolado; el modelo de Kaggle aún no está publicado"}${guardada}</span>`;
+    e.title = $("estado-texto").textContent + (falloModelo && !modeloActivo ? ` (${falloModelo})` : "");
   }
   // Calcula los lugares y conserva lo que ya se conocía: la altitud pedida y el lugar seleccionado
   function armarLugares() {
