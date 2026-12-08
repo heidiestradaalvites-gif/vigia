@@ -4,7 +4,7 @@
 **Producto:** Vigía · *(link público, o «se ejecuta en local, ver README»)*
 **Video pitch:** *(link)*
 
-> Borrador del 7 de diciembre. Las casillas marcadas **PENDIENTE** se llenan con los números de la corrida final del notebook y del leaderboard. No se entrega con casillas pendientes.
+> Borrador del 7 de diciembre, con los números de la corrida en Kaggle del 8/12 a las 00:40 UTC: versión 1, notebook `vigia-2026-12-07b`, pesos `6c207103`. Lo que sigue marcado **PENDIENTE** depende del leaderboard. No se entrega con casillas pendientes.
 
 ---
 
@@ -17,10 +17,10 @@ La validación es un corte temporal: se entrena del 18 de febrero al 15 de junio
 | | |
 |---|---|
 | Arquitectura | CNN con relieve (starter): 2 conv en 17×13 → interpolación a 70×35 → 3 conv con DEM y mapa estático |
-| Parámetros / tamaño de los pesos | **PENDIENTE** (lo imprime la sección 10 del notebook) |
-| Score en el leaderboard público | **PENDIENTE** (primera submission del equipo) |
-| Score en tu validación local | **PENDIENTE** (sección 8 del notebook: skill local del modelo, de la climatología y del GFS interpolado) |
-| Tiempo de inferencia (24 horas de pronóstico) y hardware | **PENDIENTE** con el modelo real. La app lo mide en cada carga: `VIGIA_PRUEBAS.estado()` en la consola del navegador. |
+| Parámetros / tamaño de los pesos | 143 956 parámetros entrenables, contados a partir de la arquitectura. `modelo.pt` pesa 0.58 MB. `vigia.onnx` pesa 3.7 MB porque además lleva la climatología, la normalización, el relieve y la interpolación |
+| Score en el leaderboard público | **PENDIENTE**: el CSV de esta corrida todavía no se envió |
+| Score en tu validación local | Skill local **0.338** del modelo, frente a 0 de la climatología por hora y −0.316 del GFS interpolado, en la validación del 16 al 30 de junio de 2024. No es el score de Kaggle ni se puede comparar directamente con él (otro periodo y otro divisor) |
+| Tiempo de inferencia (24 horas de pronóstico) y hardware | 52 horas en 1.25 s (unos 0.6 s por cada 24 h) en el navegador, con ONNX Runtime Web en un solo hilo, en una laptop con Intel Core i5-12450HX y 8 GB de RAM. Medido en la app con el modelo real |
 
 ## 2. ¿Para quién es y qué problema le resuelve?
 
@@ -32,7 +32,7 @@ Con Vigía abre una lista ordenada de sus lugares: primero los que tienen el tie
 
 En un minuto, el técnico sabe qué lugares revisar primero y tiene un aviso prudente listo para compartir, con el dato del valle concreto en vez del promedio de una celda de 27 km.
 
-*(Cuantificar solo con evidencia: por ejemplo, la diferencia de temperatura entre un valle y una ladera cercana que el modelo recupera y el GFS interpolado no, tomada de la figura `validacion_valle_ladera.png` del notebook. PENDIENTE.)*
+En la validación (16 al 30 de junio de 2024) el modelo reduce el error de temperatura de 3.76 °C (GFS interpolado) a **0.97 °C**, y el de humedad de 15.4 % a **9.9 %** (RMSE en toda la grilla de 3 km). En la figura `validacion_valle_ladera.png` de la corrida se ve en una ladera a 4606 m: en las horas de más calor, el GFS interpolado marca unos 15–17 °C, mientras el WRF de referencia y el modelo quedan entre 7 y 10 °C (valores leídos del gráfico, aproximados).
 
 ## 4. ¿Por qué tu producto es diferente a algo usual?
 
@@ -55,7 +55,7 @@ No se usa ningún LLM. El relieve del mapa 3D es solo visual.
 
 - La regla de rancha se calibró en Gran Bretaña y **no está validada en Áncash**. El siguiente paso es contrastarla con registros de campo (INIA, CIP) y ajustar los umbrales.
 - La lluvia viene del GFS a ~27 km: en montaña es la variable menos confiable del producto.
-- El viento es donde el modelo tiene más margen de mejora *(confirmar con los RMSE por variable de la corrida final)*.
+- El viento es donde el modelo tiene más margen de mejora. En validación su error queda en 76 % (U) y 83 % (V) del error de la climatología, mientras que en temperatura baja a 48 % y en humedad a 58 % (RMSE: U 1.72 y V 1.61 m/s, frente a 2.26 y 1.95 de la climatología).
 - El modelo se entrenó con febrero–junio de 2024; fuera de esa temporada su desempeño no está medido.
 - Los lugares de ejemplo son capitales de distrito con coordenadas aproximadas; en el uso real se cargan las comunidades o parcelas del técnico.
 - Para un uso comercial hacen falta el plan de pago de Open-Meteo y un proveedor de mosaicos propio.

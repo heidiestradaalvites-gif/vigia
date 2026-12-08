@@ -185,11 +185,12 @@
       meta = f.meta; bytes = f.bytes;
     } else {
       if (!C.modelo || !C.modelo.meta || ["antiguo", "faltantes", "sin-lluvia", "humedo", "fuera", "caida"].includes(PRUEBA)) return;   // las fixtures de datos no pasan por el modelo
+      MODELO.cargando = true;                      // mientras se averigua si hay modelo, la cabecera dice «cargando», no «no publicado»
       try {
         const r = await fetch(C.modelo.meta, { cache: "no-cache" });
-        if (!r.ok) return;                         // no hay modelo publicado: modo base, sin error
+        if (!r.ok) { MODELO.cargando = false; return; }    // no hay modelo publicado: modo base, sin error
         meta = await r.json();
-      } catch (e) { return; }
+      } catch (e) { MODELO.cargando = false; return; }
     }
     MODELO.cargando = true;
     try {

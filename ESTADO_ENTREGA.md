@@ -1,42 +1,51 @@
-# Estado de la entrega · lunes 7 de diciembre de 2026, 18:15 (Lima)
+# Estado de la entrega · lunes 7 de diciembre de 2026, noche (Lima)
 
-**No está terminado.** Falta la corrida del notebook en Kaggle con la data oficial. Sin ella no hay `submission.csv` ni archivos del modelo, y la app sigue en modo «Base» (GFS interpolado). Todo lo que dependía de esa corrida está preparado y probado con modelos de prueba.
+**CSV listo para Kaggle: sí. Mapa con el modelo real: funciona en local.** Faltan pasos que solo puede dar el equipo: enviar el CSV a Kaggle, decidir qué archivos van al repositorio público y publicar.
 
-## a) Corrida de Kaggle y CSV
+## a) Corrida usada
 
-- **Corrida verificable: no encontrada.** No está en el repositorio (`models/` solo tiene su README), ni en Descargas, Escritorio o Documentos de la PC de Heidy, ni en su Drive (búsqueda por nombre de archivo).
-- **Kaggle: no verificado.** Heidy no tiene acceso a la competencia y el navegador de pruebas no abre kaggle.com.
-- **`submission.csv`: no existe todavía.** Tampoco hay versión de notebook corrida, resultado de validación ni huella SHA-256 que registrar. No hay score de Kaggle.
+- **Kaggle, versión 1**, ejecutada por Fine. Notebook `vigia-2026-12-07b`, terminado el 8/12 a las 00:40 UTC con torch 2.11 en GPU: 25 épocas, semilla 0. El ONNX salió con el exportador clásico (TorchScript).
+- Llegó en `vigia_corrida.zip`, que se abrió en una carpeta privada. **No se sube al repositorio**: `submission.csv` va solo a Kaggle.
+- **Validación local** (16 al 30 de junio de 2024; no es el score de Kaggle):
 
-## b) Archivos del modelo
+  | | Skill local | RMSE RH | RMSE T | RMSE U | RMSE V |
+  |---|---|---|---|---|---|
+  | Climatología por hora | 0 | 17.18 % | 2.01 °C | 2.26 m/s | 1.95 m/s |
+  | GFS interpolado | −0.316 | 15.44 % | 3.76 °C | 2.55 m/s | 2.66 m/s |
+  | **Modelo (CNN con relieve)** | **0.338** | 9.91 % | 0.97 °C | 1.72 m/s | 1.61 m/s |
 
-Ninguno disponible: **no verificado**. De la corrida deben salir, juntos en `vigia_corrida.zip`: `submission.csv`, `models/modelo.pt`, `models/vigia.onnx`, `models/vigia.json` y `models/paridad.json`. `vigia.json` trae las huellas SHA-256 de los otros tres. `train/validar_submission.ps1 -Meta` comprueba que todo sea de la misma corrida.
+## b) Archivos y huellas SHA-256 (verificadas)
 
-## c) Pruebas ejecutadas
+| Archivo | Huella | Coincide con `vigia.json` |
+|---|---|---|
+| `submission.csv` | `1d55babec86d56071c8c85e30770407873e92446b7381a0ff7810df8883224e7` | sí |
+| `models/modelo.pt` | `e6f3866e1f51636ad40f666e6ff45a62573051fed9d9a3f5016566f4909b9561` | sí |
+| `models/vigia.onnx` | `6c207103d0e6b71405c59746e18275b4252b8e7adcb65aac14444d27d814a4ab` | sí |
+| `models/vigia.json` | `805688a30f19f985…` | (es el manifiesto) |
+| `models/paridad.json` | `efb7705b885d785e…` | — |
 
-| Prueba | Dónde | Datos | Resultado |
-|---|---|---|---|
-| Tensor de entrada de la app frente al script oficial `gfs_forecast.py` (misma descarga de Open-Meteo, 35 horas y 33 ventanas t−2, t−1, t) | Local | GFS en vivo | **Pasó**: diferencia 0 en RH, T (K), U y V; misma hora UTC y orientación (fila 0 = norte) |
-| Carga del modelo por la ruta normal: leer `vigia.json`, comprobar la huella de `vigia.onnx`, abrir la sesión y mostrar «Modelo a 3 km · pesos xxxxxxxx» | Local | Simulación: modelo mínimo de prueba en `models/` | **Pasó** |
-| `?prueba=paridad` con un `paridad.json` calculado aparte (en PowerShell) | Local | Simulación | **Pasó**: PASA con diferencias de 1.4e-5 a 1.1e-4 (tolerancia 0.02). Con la salida alterada en 0.05 marca FALLA |
-| Fallos del modelo: huella distinta, archivo ausente, forma equivocada, archivo dañado | Local | Simulación | **Pasó**: en los cuatro vuelve a «Base», desactiva el botón «Modelo» y dice el motivo |
-| Huaraz con punto y hora fijos (mar 8, 14:00): alternar GFS base y Modelo, con y sin celdas | Local | Simulación | **Pasó**: misma celda, día y hora; la ficha y la leyenda dicen la fuente; lectura de la ficha igual a la capa en 32 de 32 combinaciones |
-| Autoprueba de georreferencia `?prueba=geo` | Local | Simulación | **Pasó**: 47 de 47 |
-| Inferencia con una red de la misma arquitectura (pesos al azar), 52 horas | Local | Simulación | **Medido**: 1.3 s de una vez y 1.6 s en tandas de 8 h, con salida idéntica. La página no se congela. El mapa base aparece antes, en ~0.2 s |
-| Validador del CSV con 646 800 filas sintéticas: un CSV correcto y cinco con un error cada uno; misma corrida sí y no | Local | Simulación | **Pasó**: el correcto pasa en 4.5 s y cada error se detecta |
-| Notebook: sintaxis de las 14 celdas de código; exportador ONNX simulado en 5 escenarios; armado de `vigia_corrida.zip` | Local | Simulación | **Pasó** |
-| Ejecución real del notebook en Kaggle | — | Data oficial | **No verificado** |
-| Paridad y «Modelo a 3 km» con el modelo real | — | — | **No verificado** |
-| Página pública: versión actual (mapa v2, modo Base) | Web pública | GFS en vivo | Pasó el 7/12 a las 17:28. Los cambios de esta rama **no están publicados** |
-| Paridad y «Modelo a 3 km» en GitHub Pages | — | — | **No verificado** |
+## c) Pruebas
 
-## d) Qué falta, quién y el paso exacto
+| Prueba | Dónde | Resultado |
+|---|---|---|
+| `submission.csv`: encabezado `id,RH,T,U,V`, 646 800 filas, 264 horas con sus 2450 celdas, sin ids repetidos, todo numérico, RH 0–100 %, T 265–299 K, U y V entre −18 y 10 m/s | Local (`train/validar_submission.ps1`) | **Pasó** |
+| CSV, `modelo.pt` y `vigia.onnx` son de la misma corrida (huellas del manifiesto) | Local | **Pasó** |
+| Ids y orden iguales a `sample_submission.csv` | Kaggle (Fine) | Según Fine, sí. **No verificado** por nosotros: no tenemos `sample_submission.csv` |
+| ONNX frente a todo el CSV | — | **No ejecutada**: en Kaggle no se pudo instalar onnxruntime y aquí no tenemos `test.npz` (data oficial) |
+| Paridad del mapa `/app/?prueba=paridad`: el ONNX en el navegador frente a la salida de PyTorch guardada en `paridad.json` (4 casos sintéticos) | Local | **PASA**. Diferencias máximas: RH 6.8e-5, T 8.0e-5, U 5.1e-5, V 5.2e-5 (tolerancia 0.02). Solo prueba ese ejemplo guardado, no el CSV |
+| App normal (`/app/`) con el GFS actual bajado en vivo (52 horas completas, del 7/12 02 UTC al 9/12 05 UTC) | Local | **Pasó**: «Modelo a 3 km · CNN con relieve (starter) · pesos 6c207103», 52 h calculadas en 1.25 s, grilla exacta de la corrida, 14 de 14 lugares dentro de la cobertura |
+| Huaraz el mar 8 a las 14:00, alternando GFS base y Modelo | Local | **Pasó**. Misma celda (fila 27, columna 18) y misma hora. Modelo: 17.8 °C, 51 %, 22 km/h. GFS interpolado: 14.7 °C, 66 %, 7 km/h. La ficha y la leyenda dicen la fuente; lectura de la ficha igual a la capa en 32 de 32 combinaciones |
+| Valores del modelo con el GFS de hoy | Local | Temperatura de −5.1 a 28.1 °C. Mayor diferencia con el GFS interpolado: 13 °C en el macizo del Huascarán (modelo −1.9 °C, GFS 11.1 °C), donde el GFS no ve la altura |
+| Fallos del modelo (huella distinta, archivo ausente, forma equivocada, archivo dañado) | Local, con modelos de prueba | **Pasó**: vuelve a «Base» y dice el motivo |
+| GitHub Pages con el modelo | — | **No ejecutada**: no se publicó nada |
 
-| # | Qué | Quién | Paso exacto |
-|---|---|---|---|
-| 1 | Correr el notebook con la data oficial | Integrante con acceso a Kaggle (jefe de grupo) | [train/CORRIDA_KAGGLE.md](train/CORRIDA_KAGGLE.md), parte 1. Al final, pasar a Heidy `vigia_corrida.zip` y el notebook con salidas por un canal privado |
-| 2 | Validar el CSV y conectar el modelo | Heidy, con Claude | Misma guía, parte 2: `validar_submission.ps1 -Meta`, copiar `models/`, `?prueba=paridad` → PASA y `/app/` → «Modelo a 3 km», y subir `models/` a la rama |
-| 3 | Subir el CSV a Kaggle y elegir los 2 envíos finales | Equipo | Lo deciden ustedes: máximo 5 envíos por día. Anotar qué envío es el de esta corrida, que es la del mapa |
-| 4 | Publicar en GitHub Pages | Equipo (aprobación) | Fusionar la rama en `main`. Después, repetir `?prueba=paridad` y el modo normal en la página pública |
-| 5 | Decidir si `vigia.onnx` y `vigia.json` van en el repositorio público | Equipo | Llevan la climatología, el relieve y las coordenadas derivados de la data, que no se puede redistribuir. La alternativa es un enlace privado |
-| 6 | Repositorio de entrega | Equipo | La plantilla pide crearlo con «Use this template» desde la plantilla oficial. Este repositorio no salió de ella: confirmar cómo lo entregan |
+## d) Qué falta hacer a mano
+
+| # | Qué | Quién |
+|---|---|---|
+| 1 | Enviar `submission.csv` a Kaggle (máximo 5 por día) y, al final, elegir los 2 envíos finales. Esta corrida es la del mapa | Equipo |
+| 2 | Decidir si `models/` (los cuatro archivos) va al repositorio público. `vigia.onnx` lleva la climatología y el relieve derivados de la data del concurso; la plantilla pide los pesos en `models/` y la app los necesita para funcionar en la web | Equipo |
+| 3 | Subir `models/` y estos cambios a la rama `preparar-modelo` (arrastrar los archivos a GitHub) | Heidy |
+| 4 | Fusionar en `main` para publicar en GitHub Pages. Después, repetir `?prueba=paridad` y el modo normal en la página pública | Equipo (aprobación) |
+| 5 | Si quieren el notebook con salidas en el repositorio, como pide la plantilla: descargarlo de la versión 1 en Kaggle (⋮ → Download code) y reemplazar `train/submission_notebook.ipynb` | Fine |
+| 6 | Llenar en `REPORTE_PRODUCTO.md` el score público cuando Kaggle lo dé, y los nombres y enlaces que faltan | Equipo |
