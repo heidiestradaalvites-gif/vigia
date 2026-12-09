@@ -83,10 +83,12 @@
   };
   // Rapidez (m/s) y dirección meteorológica (grados, DESDE donde sopla) -> componentes [u hacia el este, v hacia el norte]
   const uv = (w, dir) => (w === 0 ? [0, 0] : [-w * Math.sin(dir * Math.PI / 180), -w * Math.cos(dir * Math.PI / 180)]);
-  // Horas pedidas: desde 3 h antes de la medianoche de hoy (Lima) hasta el final de mañana. Así cada
-  // hora mostrada tiene sus dos horas previas reales para la ventana [t-2, t-1, t] del modelo.
+  // Horas pedidas: desde la medianoche de hoy (Lima) menos las horas previas que pide la ventana del modelo
+  // (offsets de vigia.json) y una más, hasta el final de mañana más sus horas siguientes. Así cada hora
+  // mostrada tiene reales todas las horas de su ventana. Con [t-2, t-1, t]: de 3 h antes a la 00:00 de pasado mañana.
   function pedidosGFS() {
-    const hl = +fechaLima().hora, pasadas = hl + 3, futuras = 49 - hl, pts = [], lotes = [];
+    const atras = Math.max(2, -Math.min(...OFFS)), adelante = Math.max(1, ...OFFS);
+    const hl = +fechaLima().hora, pasadas = hl + 1 + atras, futuras = 48 - hl + adelante, pts = [], lotes = [];
     for (let j = latsG.length - 1; j >= 0; j--) lonsG.forEach((lon, i) => pts.push({ lat: latsG[j], lon, j, i }));   // orden oficial
     for (let k = 0; k < pts.length; k += GF.lote) {
       const sub = pts.slice(k, k + GF.lote);
@@ -145,7 +147,11 @@
   let origenDatos = "vivo";      // "vivo" | "cache" (descarga reciente reutilizada) | "ultima" (falló la descarga)
   const leerCache = () => { try { const c = JSON.parse(localStorage.getItem(CLAVE)); return c && Array.isArray(c.res) && c.descargado ? c : null; } catch (e) { return null; } };
   const armar = (res, descargado) => Object.assign(leerGFS(alterarParaPrueba(JSON.parse(JSON.stringify(res)))), { descargado });
-  const cubre = (d) => d.horas.includes(`${fechaLima().dia}T00:00`) && d.horas.includes(`${aLima(Date.now() / 1000 + 86400).slice(0, 10)}T23:00`);
+  // La copia sirve si trae hoy y mañana completos y, alrededor, las horas que pide la ventana del modelo
+  const cubre = (d) => {
+    const a = d.horas.indexOf(`${fechaLima().dia}T00:00`), b = d.horas.indexOf(`${aLima(Date.now() / 1000 + 86400).slice(0, 10)}T23:00`);
+    return a >= 0 && b >= 0 && a + Math.min(...OFFS) >= 0 && b + Math.max(...OFFS) < d.horas.length;
+  };
   function obtenerGFS() {
     // Las fixtures de prueba alteran una copia de lo descargado, así que también reutilizan la caché
     // «sin-red» simula que la descarga falla habiendo una copia anterior; «caida», que falla sin copia.
@@ -166,37 +172,59 @@
   }
 
   // ---------- 2. MODELO: aquí se conecta el modelo de Kaggle ----------
-  // El notebook train/submission_notebook.ipynb exporta a models/ el mismo modelo con el que se genera
-  // el submission.csv: vigia.onnx (pesos + normalización + climatología, tal como los usa el CSV) y
+  // train/exportar_modelo_app.py exporta a models/ el mismo ensamble de 12 redes (entrenado en
+  // train/submission_notebook.ipynb) con el que se genera el submission.csv de Kaggle:
+  // vigia.onnx (pesos + normalización + climatología, tal como los usa el CSV) y
   // vigia.json (huella SHA-256, nombres de entrada y salida, coordenadas de las grillas).
-  //   entrada  x    float32 (n, 3, 17, 13, 4): horas [t-2, t-1, t] · fila 0 = norte · RH %, T K, U, V m/s
+  //   entrada  x    float32 (n, K, 17, 13, 4): horas t+d para cada d de «offsets» en vigia.json, en ese orden
+  //                 (pueden ser pasadas o futuras; sin «offsets», [t-2, t-1, t]) · fila 0 = norte · RH %, T K, U, V m/s
   //   entrada  hora int64   (n,): hora UTC de t
   //   salida   y    float32 (n, 70, 35, 4): fila 0 = sur · RH %, T K, U, V m/s
   // Aquí se ejecuta con ONNX Runtime Web. «conectado» solo pasa a true si el archivo existe, su huella
   // coincide con la del notebook y la sesión abre. Nada de esto se activa cambiando un booleano.
   const MODELO = { conectado: false, cargando: false, nombre: "sin conectar", version: "", meta: null, sesion: null, fallo: "", ms: null, huella: "", paridad: null, grilla: null };
+  // Ventana del modelo: horas del GFS que entran, relativas a t (vigia.json → offsets). Sin «offsets», la del
+  // starter, para que un vigia.json antiguo siga funcionando. Se fija al leer vigia.json, antes de pedir el GFS.
+  const OFFS_STARTER = [-2, -1, 0];
+  let OFFS = OFFS_STARTER;
+  function ventanaDe(m) {
+    const o = m.offsets == null ? OFFS_STARTER : m.offsets;
+    if (!Array.isArray(o) || !o.length || !o.every(Number.isInteger) || new Set(o).size !== o.length || !o.includes(0)) throw new Error("vigia.json trae «offsets» inválidos (se esperan horas enteras distintas que incluyan el 0)");
+    if (String(m.forma_x) !== [o.length, 17, 13, 4].join()) throw new Error(`el modelo no tiene las formas del contrato oficial (forma_x debe ser [${o.length}, 17, 13, 4] para ${o.length} horas)`);
+    return o.slice();
+  }
   const cargarGuion = (url) => new Promise((ok, mal) => { const s = document.createElement("script"); s.src = url; s.onload = ok; s.onerror = () => mal(new Error("no se pudo cargar el motor ONNX")); document.head.appendChild(s); });
   const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const creciente = (v, n) => Array.isArray(v) && v.length === n && v.every((x, i) => Number.isFinite(x) && (!i || x > v[i - 1]));
-  async function cargarModelo() {
+  // Lee models/vigia.json (o arma el modelo de PRUEBA de pruebas.js) y fija la ventana. Devuelve { meta, bytes },
+  // o null si no hay modelo. Es rápido y se espera antes de pedir el GFS; el .onnx se baja después, en paralelo.
+  async function leerMeta() {
     let meta = null, bytes = null;
     if (PRUEBA === "modelo" || PRUEBA === "geo" || PRUEBA === "red") {   // modelos de PRUEBA armados en pruebas.js: no son el de Kaggle
       const f = window.VIGIA_FIXTURES[PRUEBA === "red" ? "redDePrueba" : "modeloDePrueba"]({ latsG, lonsG, latsF, lonsF, pos });
       meta = f.meta; bytes = f.bytes;
     } else {
-      if (!C.modelo || !C.modelo.meta || ["antiguo", "faltantes", "sin-lluvia", "humedo", "fuera", "caida"].includes(PRUEBA)) return;   // las fixtures de datos no pasan por el modelo
+      if (!C.modelo || !C.modelo.meta || ["antiguo", "faltantes", "sin-lluvia", "humedo", "fuera", "caida"].includes(PRUEBA)) return null;   // las fixtures de datos no pasan por el modelo
       MODELO.cargando = true;                      // mientras se averigua si hay modelo, la cabecera dice «cargando», no «no publicado»
       try {
         const r = await fetch(C.modelo.meta, { cache: "no-cache" });
-        if (!r.ok) { MODELO.cargando = false; return; }    // no hay modelo publicado: modo base, sin error
+        if (!r.ok) { MODELO.cargando = false; return null; }    // no hay modelo publicado: modo base, sin error
         meta = await r.json();
-      } catch (e) { MODELO.cargando = false; return; }
+      } catch (e) { MODELO.cargando = false; return null; }
     }
+    try { OFFS = ventanaDe(meta); } catch (e) { /* cargarModelo dice el motivo y la app queda en «Base» */ }
+    return { meta, bytes };
+  }
+  async function cargarModelo(leido) {
+    const l = await leido;
+    if (!l) return;
+    let { meta, bytes } = l;
     MODELO.cargando = true;
     try {
       const E1 = meta.entradas || {}, misma = (a, b) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-6);
       if (!E1.x || !E1.hora || !meta.salida) throw new Error("vigia.json no nombra las entradas y la salida");
-      if (String(meta.forma_x) !== "3,17,13,4" || String(meta.forma_y) !== "70,35,4") throw new Error("el modelo no tiene las formas del contrato oficial");
+      ventanaDe(meta);
+      if (String(meta.forma_y) !== "70,35,4") throw new Error("el modelo no tiene las formas del contrato oficial");
       if (String(meta.variables) !== "RH,T,U,V") throw new Error("el orden de variables no es RH, T, U, V");
       if (!creciente(meta.wrf_lats, 70) || !creciente(meta.wrf_lons, 35)) throw new Error("coordenadas WRF inválidas (se esperan 70 latitudes de sur a norte y 35 longitudes de oeste a este)");
       // El GFS con el que se entrenó (static.npz, de norte a sur) debe ser la grilla que descarga la app
@@ -227,24 +255,26 @@
     if (!MODELO.conectado || !g || g.usada) return;
     latsF = g.lats; lonsF = g.lons; grillaExacta = g.exacta; g.usada = true; fijarCobertura();
   }
-  // Tensor de entrada para las horas completas de d: (n, 3, 17, 13, 4), fila 0 = norte, RH %, T K, U, V m/s.
-  // Ventana [t-2, t-1, t] por fecha y hora: si falta una hora previa se repite la hora t, igual que en el notebook.
-  function tensorEntrada(d) {
-    const nLat = latsG.length, nLon = lonsG.length, P = nLat * nLon * 4;
+  // Tensor de entrada para las horas completas de d: (n, K, 17, 13, 4), fila 0 = norte, RH %, T K, U, V m/s.
+  // Ventana = las horas t+d de offs (por defecto, la del modelo), por fecha y hora y en ese orden, también futuras.
+  // Si la hora t+d no está en la descarga o está incompleta se repite la hora t, igual que en el notebook.
+  function tensorEntrada(d, offs) {
+    offs = offs || OFFS;
+    const nLat = latsG.length, nLon = lonsG.length, P = nLat * nLon * 4, K = offs.length;
     const hs = d.utc.map((_, h) => h).filter((h) => d.completa[h]), n = hs.length, donde = new Map(d.utc.map((t, h) => [t, h]));
-    const x = new Float32Array(n * 3 * P), hora = new BigInt64Array(n);
+    const x = new Float32Array(n * K * P), hora = new BigInt64Array(n);
     hs.forEach((h, k) => {
       hora[k] = BigInt(new Date(d.utc[h] * 1000).getUTCHours());
-      [2, 1, 0].forEach((atras, q) => {
-        const p = donde.get(d.utc[h] - atras * 3600), hk = p != null && d.completa[p] ? p : h;
-        let o = (k * 3 + q) * P;
+      offs.forEach((desfase, q) => {
+        const p = donde.get(d.utc[h] + desfase * 3600), hk = p != null && d.completa[p] ? p : h;
+        let o = (k * K + q) * P;
         for (let r = 0; r < nLat; r++) {
           const j = nLat - 1 - r;                  // el tensor va de norte a sur
           for (let i = 0; i < nLon; i++) { x[o++] = d.g.rh[hk][j][i]; x[o++] = d.g.t[hk][j][i] + 273.15; x[o++] = d.g.u[hk][j][i]; x[o++] = d.g.v[hk][j][i]; }
         }
       });
     });
-    return { x, hora, hs, n, forma: [n, 3, nLat, nLon, 4] };
+    return { x, hora, hs, n, forma: [n, K, nLat, nLon, 4] };
   }
   // Ejecuta el modelo y devuelve un campo por hora en la grilla fina (NaN donde no hay salida).
   // Se ejecuta en tandas de LOTE horas y entre tanda y tanda se devuelve el control al navegador: así la
@@ -253,7 +283,7 @@
   async function inferir(d, sesion, m) {
     d = d || D; sesion = sesion || MODELO.sesion; m = m || MODELO.meta;
     const propio = d === D && sesion === MODELO.sesion, F = latsF.length, K = lonsF.length;
-    const { x, hora, hs, n, forma } = tensorEntrada(d), P1 = forma[1] * forma[2] * forma[3] * forma[4];
+    const { x, hora, hs, n, forma } = tensorEntrada(d, ventanaDe(m)), P1 = forma[1] * forma[2] * forma[3] * forma[4];
     const sal = d.utc.map(() => { const v = latsF.map(() => new Array(K).fill(NaN)); return { t: v, rh: v, u: v, v }; });
     if (!n) return sal;
     const t0 = performance.now();
@@ -288,8 +318,9 @@
     try {
       const r = await fetch(new URL(m.paridad, new URL(C.modelo.meta, location.href)), { cache: "no-cache" });
       if (!r.ok) throw new Error("no se encontró el archivo de paridad");
-      const f = await r.json(), n = f.hora.length;
-      const res = await MODELO.sesion.run({ [m.entradas.x]: new ort.Tensor("float32", Float32Array.from(f.x), [n, 3, 17, 13, 4]), [m.entradas.hora]: new ort.Tensor("int64", BigInt64Array.from(f.hora.map(BigInt)), [n]) });
+      const f = await r.json(), n = f.hora.length, forma = f.forma_x || [n].concat(m.forma_x);   // la forma la dice paridad.json
+      if (String(forma) !== String([n].concat(m.forma_x))) throw new Error(`paridad.json trae la forma [${forma}] y el modelo espera [${[n].concat(m.forma_x)}]`);
+      const res = await MODELO.sesion.run({ [m.entradas.x]: new ort.Tensor("float32", Float32Array.from(f.x), forma), [m.entradas.hora]: new ort.Tensor("int64", BigInt64Array.from(f.hora.map(BigInt)), [n]) });
       const y = res[m.salida].data, dif = [0, 0, 0, 0];
       if (y.length !== f.y.length) throw new Error("la salida no tiene el tamaño de la referencia");
       for (let k = 0; k < y.length; k++) { const d = Math.abs(y[k] - f.y[k]); if (!(d <= dif[k % 4])) dif[k % 4] = d; }
@@ -1031,9 +1062,10 @@
   }
   function arrancar() {
     // El modelo se carga en paralelo y NO bloquea el primer mapa: primero se muestra la base (rotulada como
-    // tal) y, cuando el modelo está listo y su salida es válida, se recalcula todo con él.
-    const modelo = cargarModelo();
-    return obtenerGFS().then(async (d) => {
+    // tal) y, cuando el modelo está listo y su salida es válida, se recalcula todo con él. Antes de pedir el
+    // GFS solo se espera a vigia.json, que dice qué horas alrededor de cada hora necesita el modelo.
+    const leido = leerMeta(), modelo = cargarModelo(leido);
+    return leido.then(() => obtenerGFS()).then(async (d) => {
       marca("gfs"); D = d; prepararTiempo(); await prepararCampos(); marca("campos");
       armarLugares(); pintarTodo();
       pedirAltitud(lugares.filter((l) => l.serie)).then(ponerSubtitulo);
@@ -1099,7 +1131,7 @@
     };
     const t0 = 1764979200;                         // 2025-12-06 00:00 UTC: hora redonda
     // 1) Tensor de entrada: fila 0 = norte, columna 0 = oeste, orden RH, T (K), U, V
-    const d1 = sint([0, 1, 2].map((k) => t0 + k * 3600)), e1 = tensorEntrada(d1), P = nLat * nLon * 4;
+    const d1 = sint([0, 1, 2].map((k) => t0 + k * 3600)), e1 = tensorEntrada(d1, OFFS_STARTER), P = nLat * nLon * 4;
     const enX = (k, q, r0, c0, v) => e1.x[(k * 3 + q) * P + (r0 * nLon + c0) * 4 + v];
     anota("Entrada · fila 0 es el norte", Math.abs(enX(0, 2, 0, 0, 1) - (f(latsG[nLat - 1], lonsG[0]) + 273.15)) < TOL && enX(0, 2, 0, 0, 0) === 40 + nLat - 1,
       `T noroeste ${(enX(0, 2, 0, 0, 1) - 273.15).toFixed(3)} °C, esperado ${f(latsG[nLat - 1], lonsG[0]).toFixed(3)}`);
@@ -1108,7 +1140,7 @@
     anota("Entrada · temperatura en kelvin", Math.abs(enX(0, 2, 5, 5, 1) - (f(latsG[nLat - 6], lonsG[5]) + 273.15)) < TOL, "T + 273.15");
     anota("Entrada · hora UTC", String(e1.hora) === "0,1,2", `horas ${e1.hora.join(",")}`);
     // 2) Ventana [t-2, t-1, t] con un hueco: falta la hora 1 y la hora 3 está incompleta
-    const d2 = sint([0, 2, 3, 4].map((k) => t0 + k * 3600), [true, true, false, true]), e2 = tensorEntrada(d2);
+    const d2 = sint([0, 2, 3, 4].map((k) => t0 + k * 3600), [true, true, false, true]), e2 = tensorEntrada(d2, OFFS_STARTER);
     const T2 = (k, q) => Math.round(e2.x[(k * 3 + q) * P + 1] - 273.15 - f(latsG[nLat - 1], lonsG[0]));   // índice de hora (en d2) que entró
     // Muestras completas: horas 0, 2, 4 (índices 0, 1, 3).
     //   hora 2: t-2 = hora 0 (índice 0) · t-1 = hora 1, que falta → se repite t (índice 1) · t = índice 1  → [0, 1, 1]
@@ -1116,6 +1148,12 @@
     anota("Ventana · hueco y hora incompleta repiten la hora t (como el notebook)",
       e2.n === 3 && [T2(1, 0), T2(1, 1), T2(1, 2)].join() === "0,1,1" && [T2(2, 0), T2(2, 1), T2(2, 2)].join() === "1,3,3",
       `hora 2: [${[T2(1, 0), T2(1, 1), T2(1, 2)]}] · hora 4: [${[T2(2, 0), T2(2, 1), T2(2, 2)]}] (índices de hora usados)`);
+    // Ventana con horas futuras [t-2, t-1, t, t+1, t+2], con el mismo hueco: cada hora t+d que falta o está incompleta repite t
+    //   hora 0 → [0, 0, 0, 0, 1] · hora 2 → [0, 1, 1, 1, 3] · hora 4 → [1, 3, 3, 3, 3]
+    const e3 = tensorEntrada(d2, [-2, -1, 0, 1, 2]), T3 = (k) => [0, 1, 2, 3, 4].map((q) => Math.round(e3.x[(k * 5 + q) * P + 1] - 273.15 - f(latsG[nLat - 1], lonsG[0])));
+    anota("Ventana · horas futuras t+1 y t+2 en el orden de offsets; un hueco repite la hora t",
+      e3.n === 3 && e3.forma[1] === 5 && T3(0).join() === "0,0,0,0,1" && T3(1).join() === "0,1,1,1,3" && T3(2).join() === "1,3,3,3,3",
+      `hora 0: [${T3(0)}] · hora 2: [${T3(1)}] · hora 4: [${T3(2)}] (índices de hora usados)`);
     // 3) Salida del modelo de PRUEBA: debe dar el campo lineal en el centro de cada celda fina (fila 0 = sur)
     try {
       if (!window.ort) await cargarGuion(C.modelo.motor + "ort.min.js");
@@ -1191,7 +1229,7 @@
   window.VIGIA_PRUEBAS = {
     georreferencia, coherencia, rasterDatos, tensorEntrada, latPixel, lonPixel,
     uv, pos, celda, bilineal, valorEn, evaluarDia, dentro, aLima, aUnix, salidaValida, pedidosGFS,
-    estado: () => ({ D, T, lugares, modeloActivo, falloModelo, capaActual, E, Z, latsG, lonsG, latsF, lonsF, grillaExacta, origenDatos, base, fino, MODELO, mapa }),
+    estado: () => ({ D, T, lugares, modeloActivo, falloModelo, capaActual, E, Z, latsG, lonsG, latsF, lonsF, grillaExacta, origenDatos, base, fino, MODELO, OFFS, mapa }),
     // Milisegundos desde que empezó a cargar la página hasta cada hito (mapa, gfs, campos, lista, capa)
     tiempos: () => Object.fromEntries(performance.getEntriesByType("mark").filter((m) => m.name.startsWith("vigia-")).map((m) => [m.name.slice(6), Math.round(m.startTime)])),
     // Mayor diferencia entre la salida del modelo y la base, por variable (0 con el modelo de prueba, que solo interpola)

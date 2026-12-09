@@ -15,13 +15,13 @@ App web estática (HTML, CSS y JavaScript, sin compilación). Corre en cualquier
 
 `GFS actual (Open-Meteo) → tensor 17×13 → models/vigia.onnx → campos de 70×35 a 3 km → señal por lugar, mapa y aviso`
 
-1. **Entrada.** `app.js` pide el GFS con el mismo contrato que `gfs_forecast.py`: `/v1/forecast`, `models=gfs_global`, grilla de 0.25° (lat −7.25 a −11.25, lon −79 a −76; 221 puntos en lotes de 50), viento en m/s, horas en GMT, sin parámetro de elevación. Convierte rapidez y dirección a `U = −w·sen(dir)`, `V = −w·cos(dir)` y la temperatura a kelvin. Pide además la lluvia, que **no** entra al modelo.
-2. **Modelo.** Si existe `models/vigia.json`, carga `models/vigia.onnx` con ONNX Runtime Web, comprueba que su huella SHA-256 sea la que escribió el notebook y ejecuta las ventanas `[t−2, t−1, t]` de todas las horas. Es el mismo módulo que generó el `submission.csv`.
+1. **Entrada.** `app.js` pide el GFS con el mismo contrato que `gfs_forecast.py`: `/v1/forecast`, `models=gfs_global`, grilla de 0.25° (lat −7.25 a −11.25, lon −79 a −76; 221 puntos en lotes de 50), viento en m/s, horas en GMT, sin parámetro de elevación. Convierte rapidez y dirección a `U = −w·sen(dir)`, `V = −w·cos(dir)` y la temperatura a kelvin. Pide además la lluvia, que **no** entra al modelo. Antes de pedirlo lee `models/vigia.json` para saber qué horas necesita el modelo (`offsets`) y ajusta `past_hours` y `forecast_hours`: desde la medianoche de hoy (Lima) menos las horas previas de la ventana (y una más) hasta el final de mañana más sus horas siguientes, para que cada hora mostrada tenga reales todas las horas de su ventana.
+2. **Modelo.** Si existe `models/vigia.json`, carga `models/vigia.onnx` con ONNX Runtime Web, comprueba que su huella SHA-256 sea la que escribió el notebook y ejecuta, para cada hora t, la ventana de horas del GFS que trae `offsets` en `models/vigia.json`, en ese orden: con el ensamble v4, `[t−2, t−1, t, t+1, t+2]` (las horas t+1 y t+2 salen del mismo pronóstico descargado). La entrada es `x` de forma `(n, K, 17, 13, 4)`, con K = número de offsets, y `hora` = hora UTC de t. Si una hora de la ventana no está en la descarga (o le falta alguna variable), se repite la hora t, igual que en el notebook. Si `vigia.json` no trae `offsets`, la ventana es `[t−2, t−1, t]` (modelos anteriores). Es el mismo módulo que generó el `submission.csv`.
 3. **Salida.** Cada lugar toma el valor de su celda de ~3 km (la del centro más cercano). El mapa pinta solo la cobertura de la grilla WRF.
 
 Si `models/vigia.json` no existe o algo falla, la app queda en **«Base»** (GFS interpolado, sin IA) y lo dice en la cabecera. No hay ningún interruptor manual para decir «Modelo a 3 km».
 
-El modelo se carga **en paralelo**: la lista y el mapa aparecen con la base (rotulada «Base · GFS interpolado mientras carga el modelo») y, cuando el modelo está listo y su salida es válida, todo se recalcula con él sin perder el lugar elegido.
+El modelo se carga **en paralelo**: la lista y el mapa aparecen con la base (rotulada «Base · GFS interpolado mientras carga el modelo») y, cuando el modelo está listo y su salida es válida, todo se recalcula con él sin perder el lugar elegido. Con el modelo publicado ahora (ensamble de Kaggle de 12 redes, `offsets` `[−2, −1, 0, 1, 2]`, pesos `5b7a5123`, el mismo del envío con LB público 0.49371) el cálculo de las ~53 h tarda unos 23 s en Chromium sin GPU con 1 hilo (arnés de pruebas, 9/12/2026); mientras tanto la cabecera dice «Base · calculando el modelo de 3 km: k de n h». Lo único que se espera antes de pedir el GFS es `vigia.json` (es pequeño), porque dice cuántas horas antes y después hay que descargar.
 
 ## Cómo leer el mapa
 
@@ -54,10 +54,10 @@ Modos por URL (`/app/?prueba=…`). Todos quedan rotulados en la cabecera y los 
 
 | Modo | Qué simula | Resultado esperado |
 |---|---|---|
-| `red` | Una red con la misma arquitectura que el modelo del notebook y pesos al azar | Rótulo «Red de PRUEBA (pesos al azar)» y el tiempo de inferencia de las 52 h (1,3–1,6 s en la PC de pruebas). Sus mapas no significan nada |
-| `geo` | Autoprueba del mapa con el modelo de prueba: campo lineal y asimétrico por todo el camino (entrada → modelo → salida → mosaico) y coherencia ficha/capa en 32 combinaciones | «Autoprueba del mapa: 47 de 47 pasan»; detalle en `console.table` y en `window.VIGIA_AUTOPRUEBA` |
+| `red` | Una red con la arquitectura del starter (ventana `[t−2, t−1, t]`) y pesos al azar | Rótulo «Red de PRUEBA (pesos al azar)» y el tiempo de inferencia de las 52 h (1,3–1,6 s en la PC de pruebas). Sus mapas no significan nada |
+| `geo` | Autoprueba del mapa con el modelo de prueba: campo lineal y asimétrico por todo el camino (entrada → modelo → salida → mosaico) y coherencia ficha/capa en 32 combinaciones | «Autoprueba del mapa: 48 de 48 pasan» (incluye la ventana con horas futuras); detalle en `console.table` y en `window.VIGIA_AUTOPRUEBA` |
 | `modelo` | Un modelo ONNX mínimo que solo interpola | Estado «Modelo de PRUEBA»; `VIGIA_PRUEBAS.difModeloBase()` da ~0 en las 4 variables |
-| `paridad` | Repite `models/paridad.json` (entrada sintética del notebook) | «Paridad con el notebook: PASA» |
+| `paridad` | Repite `models/paridad.json` (entrada sintética del notebook, con la forma `forma_x` que trae el archivo) | «Paridad con el notebook: PASA» |
 | `humedo` | Tiempo húmedo y templado, más hacia el norte | Señales alta, media y baja |
 | `faltantes` | Faltan horas de humedad de mañana | «Sin datos» en todos; sin aviso |
 | `sin-lluvia` | La lluvia no llegó | Señal calculada; horas de día «Sin dato de lluvia» |

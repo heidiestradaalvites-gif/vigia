@@ -21,10 +21,18 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
-from gfs_forecast import get_gfs_forecast, make_windows
+from gfs_forecast import get_gfs_forecast
 
 RAIZ = Path(__file__).resolve().parent.parent
 LUGARES = {"Huaraz": (-9.5278, -77.5278), "Carhuaz": (-9.2816, -77.6458), "Sihuas": (-8.5544, -77.6306)}
+
+
+def ventanas(X, offs):
+    """Ventana [t+o para o en offs] por hora, como la app y el notebook: si la hora t+o no está
+    en la descarga (antes del inicio o después del final), se pone la hora t en su lugar."""
+    n = len(X)
+    idx = np.arange(n)
+    return np.stack([X[np.where((idx + o >= 0) & (idx + o < n), idx + o, idx)] for o in offs], axis=1)
 
 
 def main():
@@ -38,8 +46,9 @@ def main():
     if huella != meta["sha256"]:
         raise SystemExit("models/vigia.onnx no es el archivo que exportó el notebook (la huella no coincide).")
 
-    X, t = get_gfs_forecast(forecast_hours=48, past_hours=3)       # mismo contrato que la app
-    Xw, t = make_windows(X, t)                                      # (H, 3, 17, 13, 4) = [t-2, t-1, t]
+    offs = meta.get("offsets", [-2, -1, 0])                         # horas de la ventana: t + offset
+    X, t = get_gfs_forecast(forecast_hours=48 + max(max(offs), 0), past_hours=3)   # mismo contrato que la app
+    Xw = ventanas(X, offs)                                          # (H, K, 17, 13, 4), K = len(offsets)
     horas = np.array([int(s[-2:]) for s in t], dtype=np.int64)
     ses = ort.InferenceSession(str(ruta), providers=["CPUExecutionProvider"])
     Y = ses.run([meta["salida"]], {meta["entradas"]["x"]: Xw.astype(np.float32), meta["entradas"]["hora"]: horas})[0]

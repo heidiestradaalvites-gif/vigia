@@ -1,22 +1,32 @@
 {
- "formato": 1,
- "nombre": "CNN con relieve (starter)",
+ "formato": 3,
+ "nombre": "Ensamble de Kaggle · 12 redes (4 recetas × 3 semillas)",
  "equipo": "Los migajeros de tokens",
- "notebook": "vigia-2026-12-07b",
+ "notebook": "vigia-2026-12-08b-kaggle",
  "exportador": "TorchScript",
  "archivo": "vigia.onnx",
- "sha256": "6c207103d0e6b71405c59746e18275b4252b8e7adcb65aac14444d27d814a4ab",
+ "sha256": "5b7a5123cc2946d4ebfb77206d4b81144b808e3578bb033f177405893a208e65",
  "pesos_pt": "modelo.pt",
- "sha256_pt": "e6f3866e1f51636ad40f666e6ff45a62573051fed9d9a3f5016566f4909b9561",
- "submission_sha256": "1d55babec86d56071c8c85e30770407873e92446b7381a0ff7810df8883224e7",
+ "sha256_pt": "010876dfdc83d7a4376314c1cca6fd83e2c9370c92f60b3b1715b8f87db26143",
+ "submission_sha256": "f4b8c967dabab30e36da606ffc44902e9fbd7b02b5f8f97b44d7effe530e91e2",
+ "submission_nota": "submission_sha256 es el submission.csv que se envió a Kaggle (ensamble v4, LB público 0.49371). vigia.onnx es ese mismo ensamble: reproduce el CSV (ver paridad_onnx_csv).",
+ "kaggle_submission_sha256": "f4b8c967dabab30e36da606ffc44902e9fbd7b02b5f8f97b44d7effe530e91e2",
+ "kaggle_lb_publico": 0.49371,
  "paridad": "paridad.json",
  "entradas": {
   "x": "x",
   "hora": "hora"
  },
  "salida": "y",
+ "offsets": [
+  -2,
+  -1,
+  0,
+  1,
+  2
+ ],
  "forma_x": [
-  3,
+  5,
   17,
   13,
   4
@@ -38,7 +48,7 @@
   "m/s",
   "m/s"
  ],
- "ventana": "t-2, t-1, t; si falta una hora previa se repite la hora t",
+ "ventana": "x trae las horas t-2 … t+2 UTC (offsets [-2, -1, 0, 1, 2]) alrededor de la hora t, armadas por fecha y hora; si falta una hora (hueco en la serie, antes del inicio o después del final del pronóstico descargado) se pone la hora t en su lugar, igual que windows() del notebook. Las recetas E3, E5 y E7 usan las 5 horas; E8 usa solo t-2, t-1, t (las 3 primeras posiciones de x).",
  "orientacion": "x: fila 0 = norte; y: fila 0 = sur; columna 0 = oeste en ambas",
  "gfs_lats": [
   -7.25,
@@ -183,50 +193,338 @@
   -77.13094,
   -77.1036
  ],
+ "ensamble": {
+  "recetas": [
+   {
+    "indice": 0,
+    "nombre": "E3 v3 (referencia)",
+    "offsets": [
+     -2,
+     -1,
+     0,
+     1,
+     2
+    ],
+    "ancla": "clim",
+    "semillas": 3,
+    "peso": 0.25,
+    "gflop_por_hora": 3.686
+   },
+   {
+    "indice": 1,
+    "nombre": "E5 E3 + ancla GFS",
+    "offsets": [
+     -2,
+     -1,
+     0,
+     1,
+     2
+    ],
+    "ancla": "gfs",
+    "semillas": 3,
+    "peso": 0.25,
+    "gflop_por_hora": 3.686
+   },
+   {
+    "indice": 3,
+    "nombre": "E7 E3 + ancla GFS + recientes",
+    "offsets": [
+     -2,
+     -1,
+     0,
+     1,
+     2
+    ],
+    "ancla": "gfs",
+    "semillas": 3,
+    "peso": 0.25,
+    "gflop_por_hora": 3.686
+   },
+   {
+    "indice": 4,
+    "nombre": "E8 starter + ancla GFS",
+    "offsets": [
+     -2,
+     -1,
+     0
+    ],
+    "ancla": "gfs",
+    "semillas": 3,
+    "peso": 0.25,
+    "gflop_por_hora": 1.431
+   }
+  ],
+  "combinacion": "promedio simple de las 4 recetas (cada una = promedio de sus 3 redes, RH 0–100) y RH recortado otra vez a 0–100",
+  "buffers_compartidos": [
+   "Mt",
+   "beta",
+   "clim",
+   "fijos",
+   "gclim",
+   "mu",
+   "sd"
+  ]
+ },
+ "recetas": [
+  {
+   "offs": [
+    -2,
+    -1,
+    0,
+    1,
+    2
+   ],
+   "w": 64,
+   "wf": 64,
+   "bloques": 2,
+   "extras": true,
+   "gfs_directo": true,
+   "perdida": "metrica",
+   "epocas": 30,
+   "ancla": "clim",
+   "reciente": false,
+   "nombre": "E3 v3 (referencia)"
+  },
+  {
+   "offs": [
+    -2,
+    -1,
+    0,
+    1,
+    2
+   ],
+   "w": 64,
+   "wf": 64,
+   "bloques": 2,
+   "extras": true,
+   "gfs_directo": true,
+   "perdida": "metrica",
+   "epocas": 30,
+   "ancla": "gfs",
+   "reciente": false,
+   "nombre": "E5 E3 + ancla GFS"
+  },
+  {
+   "offs": [
+    -2,
+    -1,
+    0,
+    1,
+    2
+   ],
+   "w": 64,
+   "wf": 64,
+   "bloques": 2,
+   "extras": true,
+   "gfs_directo": true,
+   "perdida": "metrica",
+   "epocas": 30,
+   "ancla": "gfs",
+   "reciente": true,
+   "nombre": "E7 E3 + ancla GFS + recientes"
+  },
+  {
+   "offs": [
+    -2,
+    -1,
+    0
+   ],
+   "w": 64,
+   "wf": 64,
+   "bloques": 0,
+   "extras": false,
+   "gfs_directo": false,
+   "perdida": "metrica",
+   "epocas": 25,
+   "ancla": "gfs",
+   "reciente": false,
+   "nombre": "E8 starter + ancla GFS"
+  }
+ ],
+ "semillas": 3,
+ "redes": 12,
+ "gflop_por_hora": 12.5,
  "entrenamiento": {
   "semilla": 0,
-  "epocas": 25,
+  "semillas_por_receta": {
+   "E3 v3 (referencia)": [
+    100,
+    101,
+    102
+   ],
+   "E5 E3 + ancla GFS": [
+    110,
+    111,
+    112
+   ],
+   "E7 E3 + ancla GFS + recientes": [
+    130,
+    131,
+    132
+   ],
+   "E8 starter + ancla GFS": [
+    140,
+    141,
+    142
+   ]
+  },
+  "epocas": {
+   "E3 v3 (referencia)": 30,
+   "E5 E3 + ancla GFS": 30,
+   "E7 E3 + ancla GFS + recientes": 30,
+   "E8 starter + ancla GFS": 25
+  },
   "rapido": false,
-  "train": [
+  "final": "todas las horas de train (incluida la validación)",
+  "horas": [
    "2024021800",
-   "2024061523"
-  ],
-  "validacion": [
-   "2024061600",
    "2024063023"
   ],
-  "torch": "2.11.0+cu130",
-  "dispositivo": "cuda"
+  "torch": "no registrado (corrida de Kaggle, Latest Container Image)",
+  "dispositivo": "cuda (Kaggle, GPU T4 x2)",
+  "pesos": {
+   "E3 v3 (referencia)": [
+    {
+     "archivo": "receta0_semilla0.pt",
+     "sha256": "325166b98258d2b1e0b7aefdd357ef635022b3c6f843c1bf7464132cec28d4b4"
+    },
+    {
+     "archivo": "receta0_semilla1.pt",
+     "sha256": "777afa51366ebdb2307912ca69b1acbaf6d1aa0de8756a56ce85a3e0540205ad"
+    },
+    {
+     "archivo": "receta0_semilla2.pt",
+     "sha256": "1b274073b24b95dabe4faf030aada8df135158afdc2fafdc43c5af7eef3bc9ba"
+    }
+   ],
+   "E5 E3 + ancla GFS": [
+    {
+     "archivo": "receta1_semilla0.pt",
+     "sha256": "95375610b8515fbbe39897a2bfba7196e6b2d92a912ceafe2061dcb820e5dd5d"
+    },
+    {
+     "archivo": "receta1_semilla1.pt",
+     "sha256": "ea8e610739c1f6493b89ec85743c79c79a72cb27be35afb397f336bfdf2bcf6c"
+    },
+    {
+     "archivo": "receta1_semilla2.pt",
+     "sha256": "43c3ef2e76a4643944c6827cd78aeb294eef8b889bef877d6fac83833c6e3c65"
+    }
+   ],
+   "E7 E3 + ancla GFS + recientes": [
+    {
+     "archivo": "receta3_semilla0.pt",
+     "sha256": "523e0e7b6b849aab2135deccf15c539d53a5abe8b73b1b48540b3fc25a348b16"
+    },
+    {
+     "archivo": "receta3_semilla1.pt",
+     "sha256": "37163d269139436a78bed4c92b298ab4d65a58748d750214ba7d86a886b31217"
+    },
+    {
+     "archivo": "receta3_semilla2.pt",
+     "sha256": "bfed8c3095a0e39c2699ffff54deba9bb87680f36ebb55848974f79bbdd25ad7"
+    }
+   ],
+   "E8 starter + ancla GFS": [
+    {
+     "archivo": "receta4_semilla0.pt",
+     "sha256": "9d954b90806a2dd628a998e2c5de44847a9f7f2419f09feb6fb78b2f806b750f"
+    },
+    {
+     "archivo": "receta4_semilla1.pt",
+     "sha256": "635cf861e9d937ed0b157b942e7eb12462e68c0b577785ffa2dfa43a2298eb3f"
+    },
+    {
+     "archivo": "receta4_semilla2.pt",
+     "sha256": "8101450e7f96a416bd5eeba05109023fc2eb114c6346391a46fca3b1aa69be1d"
+    }
+   ]
+  },
+  "exportado_con": {
+   "torch": "2.15.0+cu132",
+   "onnx": "1.23.2",
+   "onnxruntime": "1.29.0"
+  }
  },
  "validacion": {
-  "Climatolog\u00eda por hora": {
+  "Climatología por hora": {
    "skill_local": 0.0,
    "rmse": {
-    "RH": 17.1766,
-    "T": 2.0097,
-    "U": 2.2607,
-    "V": 1.9455
+    "RH": 24.9878,
+    "T": 2.0516,
+    "U": 2.2706,
+    "V": 1.9012
    }
   },
   "GFS interpolado (bilineal)": {
-   "skill_local": -0.316,
+   "skill_local": -0.2376,
    "rmse": {
-    "RH": 15.439,
-    "T": 3.7592,
-    "U": 2.5533,
-    "V": 2.6559
+    "RH": 16.6396,
+    "T": 3.7126,
+    "U": 2.5679,
+    "V": 2.5551
    }
   },
-  "Modelo (CNN con relieve)": {
-   "skill_local": 0.3378,
+  "E3 v3 (referencia)": {
+   "skill_local": 0.3598,
+   "rmse": null
+  },
+  "E5 E3 + ancla GFS": {
+   "skill_local": 0.3671,
+   "rmse": null
+  },
+  "E7 E3 + ancla GFS + recientes": {
+   "skill_local": 0.3549,
+   "rmse": null
+  },
+  "E8 starter + ancla GFS": {
+   "skill_local": 0.3625,
+   "rmse": null
+  },
+  "Ensamble de recetas (1 semilla c/u)": {
+   "skill_local": 0.3925,
    "rmse": {
-    "RH": 9.9136,
-    "T": 0.9734,
-    "U": 1.7187,
-    "V": 1.609
+    "RH": 9.878,
+    "T": 0.978,
+    "U": 1.674,
+    "V": 1.561
    }
   }
  },
- "paridad_onnx_csv": null,
- "creado_utc": "2026-12-08T00:40:04Z"
+ "validacion_periodo": [
+  "2024060100",
+  "2024063023"
+ ],
+ "validacion_nota": "Validación local (junio completo, entrenando hasta mayo). Climatología y GFS interpolado: recalculados con la misma data. Recetas y ensamble: del log de la corrida en Kaggle, una red por receta (sin RMSE por receta en el log). Las 12 redes finales se reentrenaron con todas las horas, así que no tienen validación propia. El puntaje real es el de Kaggle (kaggle_lb_publico).",
+ "paridad_onnx_csv": {
+  "pasa": true,
+  "tolerancia": 0.02,
+  "horas_test": 792,
+  "filas_csv": 646800,
+  "dif_max": {
+   "RH": 0.000533935546869202,
+   "T": 0.0006052246093872782,
+   "U": 0.0005173931121826847,
+   "V": 0.0005039567947386914
+  },
+  "dif_rms": {
+   "RH": 0.000288416401486345,
+   "T": 0.0002897281669461012,
+   "U": 0.0002885524654619547,
+   "V": 0.00028856241053574577
+  },
+  "filas_iguales_al_redondear_3_decimales": {
+   "RH": 0.9943058132343847,
+   "T": 0.9816991341991342,
+   "U": 0.9995021645021644,
+   "V": 0.9995624613481756
+  },
+  "dif_max_vs_prediccion_792h": {
+   "RH": 2.288818359375e-05,
+   "T": 6.103515625e-05,
+   "U": 3.814697265625e-06,
+   "V": 3.337860107421875e-06
+  }
+ },
+ "creado_utc": "2026-12-09T00:53:14Z"
 }

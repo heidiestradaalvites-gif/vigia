@@ -21,7 +21,7 @@ window.CONFIG = {
   // reemplazan a estas.
   wrf: { latSur: -10.26, latNorte: -8.40, lonOeste: -78.03, lonEste: -77.10, filas: 70, columnas: 35 },
 
-  // MODELO · los mismos pesos del envío de Kaggle, exportados a ONNX por train/submission_notebook.ipynb.
+  // MODELO · los mismos pesos del envío de Kaggle (ensamble de 12 redes), exportados a ONNX por train/exportar_modelo_app.py.
   // Se ejecutan en el navegador con ONNX Runtime Web. Si models/vigia.json no existe, la app queda en «Base».
   modelo: {
     meta: "../models/vigia.json",
