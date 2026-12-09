@@ -1,0 +1,28 @@
+# Data de la competencia (se baja de Kaggle, no se sube a GitHub)
+data/*
+!data/README.md
+*.npz
+*.csv
+
+# Caché del GFS y salidas del producto
+gfs_cache.npz
+salidas/
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Claves y entorno
+.env
+kaggle.json
+
+# Agregado por el equipo (no excluye nada que la app necesite: models/*.onnx, *.pt y *.json sí se suben)
+# Salidas intermedias de train/mezcla_final (arreglos de cientos de MB que se regeneran con los scripts)
+*.npy
+# Dependencias de las pruebas con navegador, si alguien las instala en local
+node_modules/
+# Modelo del mapa de una red que deja el notebook si se corre fuera de Kaggle (no es el de la app)
+models_mapa/

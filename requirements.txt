@@ -1,12 +1,18 @@
-# Entrenamiento (train/submission_notebook.ipynb). Antes de entregar, fijar aquí las versiones
-# que imprime la primera celda del notebook en la corrida final.
-numpy>=1.24
-pandas>=2.0
-matplotlib>=3.7
-torch>=2.1
-jupyter>=1.0
-onnx>=1.15
-onnxruntime>=1.17
+# Versiones con las que corrimos la exportación del modelo para la app y la mezcla final (CPU, Python 3.13).
+# El notebook de entrenamiento corrió en Kaggle (GPU T4, imagen «Latest»); allí torch ya viene instalado.
 
-# Solo para app/gfs_forecast.py y app/comprobar_modelo.py (la app web no necesita Python)
-requests>=2.31
+# Entrenamiento (train/submission_notebook.ipynb) y mezcla final (train/mezcla_final/)
+numpy==2.5.3
+pandas==3.0.5
+scipy==1.18.1
+matplotlib==3.11.2
+torch==2.15.0
+jupyter==1.1.1
+
+# Exportar y comprobar el modelo de la app (vigia.onnx)
+onnx==1.23.2
+onnxruntime==1.29.0
+
+# app/gfs_forecast.py, app/ejemplo_producto.py y app/comprobar_modelo.py
+# (la app web no necesita Python: corre en el navegador con ONNX Runtime Web 1.20.1)
+requests==2.34.2
